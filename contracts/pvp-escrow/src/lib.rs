@@ -12,10 +12,13 @@
 //! to whoever deposited it. A compromised resolver key can choose the wrong
 //! one of the two players but can't drain the contract or redirect funds to
 //! an arbitrary address.
+//!
+//! That defence is against the resolver only, not the admin: see
+//! `docs/threat-model.md`.
 
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, symbol_short, token,
-    Address, BytesN, Env,
+    Address, BytesN, Env, Vec,
 };
 
 /// Ledgers per day at ~5 seconds per ledger.
@@ -34,6 +37,12 @@ pub const TTL_THRESHOLD: u32 = TTL_EXTEND_TO - DAY_IN_LEDGERS;
 pub const MAX_FEE_BPS: u32 = 1_000;
 /// Basis points in 100%.
 pub const BPS_DENOMINATOR: i128 = 10_000;
+/// Largest stake `open_pot` accepts, so that doubling it into the pot total
+/// can never overflow an `i128`.
+pub const MAX_STAKE_AMOUNT: i128 = i128::MAX / 2;
+/// Most tokens the allowlist can hold. It lives in instance storage, which
+/// every call loads, so it has to stay small.
+pub const MAX_ALLOWED_TOKENS: u32 = 20;
 
 #[contracttype]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -51,6 +60,8 @@ pub struct Pot {
     pub session_id: BytesN<16>,
     pub player_a: Address,
     pub player_b: Address,
+    /// The token both players stake and are paid in, fixed by `open_pot`.
+    pub token: Address,
     pub stake_amount: i128,
     pub player_a_staked: bool,
     pub player_b_staked: bool,
@@ -64,12 +75,13 @@ pub struct Pot {
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Config {
-    /// May rotate the resolver and the admin. Ideally a multisig.
+    /// Controls the contract's settings and code. Ideally a multisig.
     pub admin: Address,
     /// The only address allowed to open, resolve or refund pots.
     pub resolver: Address,
-    /// The stake token: a Soroban token or a classic asset's SAC.
-    pub token: Address,
+    /// Tokens `open_pot` accepts, each a Soroban token or a classic asset's
+    /// SAC.
+    pub tokens: Vec<Address>,
     /// Platform fee taken from each resolved pot, in basis points. 0 (the
     /// default) pays the winner the whole pot.
     pub fee_bps: u32,
@@ -82,7 +94,8 @@ pub struct Config {
 pub enum DataKey {
     Admin,
     Resolver,
-    Token,
+    /// The allowlist of stake tokens (`allow_token` / `disallow_token`).
+    Tokens,
     Pot(BytesN<16>),
     /// Admin candidate set by `propose_admin`, waiting for `accept_admin`.
     PendingAdmin,
@@ -121,6 +134,10 @@ pub enum Error {
     InvalidFee = 19,
     /// `open_pot` and `stake` are refused while the admin has paused the contract.
     Paused = 17,
+    /// `open_pot` named a token that isn't on the allowlist.
+    TokenNotAllowed = 20,
+    /// `allow_token` when the allowlist already holds `MAX_ALLOWED_TOKENS`.
+    TooManyTokens = 21,
 }
 
 /// Published by `open_pot`.
@@ -131,6 +148,7 @@ pub struct PotOpened {
     pub session_id: BytesN<16>,
     pub player_a: Address,
     pub player_b: Address,
+    pub token: Address,
     pub stake_amount: i128,
     pub deadline_ledger: u32,
 }
@@ -210,6 +228,20 @@ pub struct RoleChanged {
     pub address: Address,
 }
 
+/// Published by `allow_token`.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TokenAllowed {
+    pub token: Address,
+}
+
+/// Published by `disallow_token`.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TokenDisallowed {
+    pub token: Address,
+}
+
 /// Published by `pause`: no new pots or stakes until `unpause`.
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -236,7 +268,7 @@ pub struct PvpEscrow;
 
 #[contractimpl]
 impl PvpEscrow {
-    /// Sets the admin, resolver and stake token.
+    /// Sets the admin, resolver and first allowed stake token.
     ///
     /// Runs atomically as part of deployment (`stellar contract deploy
     /// --wasm ... -- --admin ... --resolver ... --token ...`), so there is no
@@ -248,7 +280,9 @@ impl PvpEscrow {
 
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::Resolver, &resolver);
-        env.storage().instance().set(&DataKey::Token, &token);
+        env.storage()
+            .instance()
+            .set(&DataKey::Tokens, &Vec::from_array(&env, [token]));
         Self::extend_instance(&env);
     }
 
@@ -331,6 +365,40 @@ impl PvpEscrow {
         Ok(())
     }
 
+    /// Adds `token` to the allowlist, so new pots can be opened in it. Only
+    /// allow tokens you trust: see `docs/threat-model.md`. Allowing a token
+    /// twice changes nothing. Admin only.
+    pub fn allow_token(env: Env, token: Address) -> Result<(), Error> {
+        Self::require_admin(&env)?;
+        let mut tokens = Self::tokens(&env)?;
+        if tokens.contains(&token) {
+            return Ok(());
+        }
+        if tokens.len() >= MAX_ALLOWED_TOKENS {
+            return Err(Error::TooManyTokens);
+        }
+        tokens.push_back(token.clone());
+        env.storage().instance().set(&DataKey::Tokens, &tokens);
+        TokenAllowed { token }.publish(&env);
+        Ok(())
+    }
+
+    /// Removes `token` from the allowlist: `open_pot` refuses it from now on.
+    /// Pots already opened in it keep it, and can still be staked, resolved,
+    /// refunded and reclaimed. Removing a token that isn't listed changes
+    /// nothing. Admin only.
+    pub fn disallow_token(env: Env, token: Address) -> Result<(), Error> {
+        Self::require_admin(&env)?;
+        let mut tokens = Self::tokens(&env)?;
+        let Some(index) = tokens.first_index_of(&token) else {
+            return Ok(());
+        };
+        tokens.remove(index);
+        env.storage().instance().set(&DataKey::Tokens, &tokens);
+        TokenDisallowed { token }.publish(&env);
+        Ok(())
+    }
+
     /// Stops new matches: `open_pot` and `stake` fail with `Error::Paused`
     /// until `unpause`. `resolve`, `refund` and `claim_refund` keep working, so
     /// pots already open can still be settled or returned. Admin only.
@@ -367,13 +435,15 @@ impl PvpEscrow {
     }
 
     /// Opens a pot for a match. Called by the game server after both players
-    /// have agreed to an equal stake; no funds move yet. After
-    /// `timeout_ledgers` ledgers the pot times out (see `claim_refund`).
+    /// have agreed to an equal stake; no funds move yet. `token` must be on
+    /// the allowlist, and `stake_amount` between 1 and `MAX_STAKE_AMOUNT`.
+    /// After `timeout_ledgers` ledgers the pot times out (see `claim_refund`).
     pub fn open_pot(
         env: Env,
         session_id: BytesN<16>,
         player_a: Address,
         player_b: Address,
+        token: Address,
         stake_amount: i128,
         timeout_ledgers: u32,
     ) -> Result<(), Error> {
@@ -384,11 +454,14 @@ impl PvpEscrow {
             return Err(Error::InvalidTimeout);
         }
 
-        if stake_amount <= 0 {
+        if stake_amount <= 0 || stake_amount > MAX_STAKE_AMOUNT {
             return Err(Error::InvalidStakeAmount);
         }
         if player_a == player_b {
             return Err(Error::SamePlayer);
+        }
+        if !Self::tokens(&env)?.contains(&token) {
+            return Err(Error::TokenNotAllowed);
         }
         if env
             .storage()
@@ -402,6 +475,7 @@ impl PvpEscrow {
             session_id: session_id.clone(),
             player_a,
             player_b,
+            token,
             stake_amount,
             player_a_staked: false,
             player_b_staked: false,
@@ -412,6 +486,7 @@ impl PvpEscrow {
             session_id: session_id.clone(),
             player_a: pot.player_a.clone(),
             player_b: pot.player_b.clone(),
+            token: pot.token.clone(),
             stake_amount,
             deadline_ledger: pot.deadline_ledger,
         }
@@ -444,7 +519,7 @@ impl PvpEscrow {
             return Err(Error::AlreadyStaked);
         }
 
-        let token_client = Self::token(&env)?;
+        let token_client = token::Client::new(&env, &pot.token);
         token_client.transfer(&player, env.current_contract_address(), &pot.stake_amount);
 
         if is_a {
@@ -483,7 +558,7 @@ impl PvpEscrow {
             return Err(Error::InvalidWinner);
         }
 
-        let token_client = Self::token(&env)?;
+        let token_client = token::Client::new(&env, &pot.token);
         let contract_address = env.current_contract_address();
         let pot_total = pot
             .stake_amount
@@ -532,7 +607,7 @@ impl PvpEscrow {
             return Err(Error::PotNotOpen);
         }
 
-        let token_client = Self::token(&env)?;
+        let token_client = token::Client::new(&env, &pot.token);
         let contract_address = env.current_contract_address();
 
         let mut player_a_amount: i128 = 0;
@@ -587,7 +662,11 @@ impl PvpEscrow {
             return Err(Error::NothingToClaim);
         }
 
-        Self::token(&env)?.transfer(&env.current_contract_address(), &player, &pot.stake_amount);
+        token::Client::new(&env, &pot.token).transfer(
+            &env.current_contract_address(),
+            &player,
+            &pot.stake_amount,
+        );
 
         if is_a {
             pot.player_a_staked = false;
@@ -623,7 +702,7 @@ impl PvpEscrow {
             resolver: storage
                 .get(&DataKey::Resolver)
                 .ok_or(Error::NotInitialized)?,
-            token: storage.get(&DataKey::Token).ok_or(Error::NotInitialized)?,
+            tokens: Self::tokens(&env)?,
             fee_bps: storage.get(&DataKey::FeeBps).unwrap_or(0),
             fee_recipient: storage.get(&DataKey::FeeRecipient).unwrap_or(None),
         })
@@ -679,13 +758,12 @@ impl PvpEscrow {
         )
     }
 
-    fn token(env: &Env) -> Result<token::Client<'_>, Error> {
-        let token_id: Address = env
-            .storage()
+    /// The stake token allowlist.
+    fn tokens(env: &Env) -> Result<Vec<Address>, Error> {
+        env.storage()
             .instance()
-            .get(&DataKey::Token)
-            .ok_or(Error::NotInitialized)?;
-        Ok(token::Client::new(env, &token_id))
+            .get(&DataKey::Tokens)
+            .ok_or(Error::NotInitialized)
     }
 
     fn load_pot(env: &Env, session_id: &BytesN<16>) -> Result<Pot, Error> {
@@ -717,6 +795,6 @@ impl PvpEscrow {
     }
 }
 
-mod proptest_model;
 mod cost;
+mod proptest_model;
 mod test;

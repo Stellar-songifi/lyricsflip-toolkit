@@ -54,6 +54,7 @@ describe('StellarEscrowGateway resolver key', () => {
       await gateway.openPot(OPEN_POT);
 
       expect(openPot.mock.calls[0][0].publicKey()).toBe(key.publicKey());
+      expect(openPot.mock.calls[0][1]).toEqual({ ...OPEN_POT, token: 'CTOKEN' });
       expect(gateway.resolverAddress).toBe(key.publicKey());
       expect(await gateway.currentResolverAddress()).toBe(key.publicKey());
     });

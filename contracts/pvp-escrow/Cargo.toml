@@ -1,12 +1,15 @@
 [package]
 name = "pvp-escrow"
+# 0.3.0: BREAKING. Per-pot stake tokens: `open_pot` takes a token, `Pot` and
+# `Config` change shape and storage is not compatible, so this ships as a new
+# deployment, not with `upgrade`. See CHANGELOG.md and docs/upgrade.md.
 # 0.2.0: adds pause/unpause/upgrade entry points and Error::Paused; storage is
 # unchanged (one new instance key). See CHANGELOG.md and docs/upgrade.md.
 # 0.1.1: additive event schema change — `Staked` gained `stake_amount` and
 # `Refunded` gained `player_a_amount` / `player_b_amount`. Storage and entry
 # points are unchanged, so this is not a breaking upgrade for callers; only
 # indexers gain fields. See CHANGELOG.md.
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 publish = false
 license = "MIT"

@@ -2,6 +2,7 @@
 
 use super::*;
 use soroban_sdk::testutils::{Address as _, Ledger as _};
+use soroban_sdk::vec;
 
 const STAKE: i128 = 500;
 const START_BALANCE: i128 = 1_000;
@@ -53,6 +54,7 @@ impl Setup<'_> {
             &self.session_id,
             &self.player_a,
             &self.player_b,
+            &self.token.address,
             &STAKE,
             &TIMEOUT,
         );
@@ -82,7 +84,7 @@ fn constructor_stores_the_config() {
     let config = s.escrow.get_config();
     assert_eq!(config.admin, s.admin);
     assert_eq!(config.resolver, s.resolver);
-    assert_eq!(config.token, s.token.address);
+    assert_eq!(config.tokens, vec![&s.env, s.token.address.clone()]);
 }
 
 #[test]
@@ -146,8 +148,14 @@ fn pots_are_independent_per_session() {
     let s = Setup::new();
     s.open_and_stake_both();
     let other = BytesN::from_array(&s.env, &[8u8; 16]);
-    s.escrow
-        .open_pot(&other, &s.player_a, &s.player_b, &STAKE, &TIMEOUT);
+    s.escrow.open_pot(
+        &other,
+        &s.player_a,
+        &s.player_b,
+        &s.token.address,
+        &STAKE,
+        &TIMEOUT,
+    );
     s.escrow.stake(&other, &s.player_a);
 
     s.escrow.resolve(&s.session_id, &s.player_b);
@@ -272,6 +280,7 @@ fn a_player_who_cannot_cover_the_stake_is_refused() {
         &s.session_id,
         &s.player_a,
         &s.player_b,
+        &s.token.address,
         &(START_BALANCE + 1),
         &TIMEOUT,
     );
@@ -306,8 +315,14 @@ fn stakes_must_be_positive() {
     let s = Setup::new();
     for amount in [0i128, -1] {
         assert_eq!(
-            s.escrow
-                .try_open_pot(&s.session_id, &s.player_a, &s.player_b, &amount, &TIMEOUT),
+            s.escrow.try_open_pot(
+                &s.session_id,
+                &s.player_a,
+                &s.player_b,
+                &s.token.address,
+                &amount,
+                &TIMEOUT
+            ),
             Err(Ok(Error::InvalidStakeAmount))
         );
     }
@@ -317,8 +332,14 @@ fn stakes_must_be_positive() {
 fn a_player_cannot_play_themselves() {
     let s = Setup::new();
     assert_eq!(
-        s.escrow
-            .try_open_pot(&s.session_id, &s.player_a, &s.player_a, &STAKE, &TIMEOUT),
+        s.escrow.try_open_pot(
+            &s.session_id,
+            &s.player_a,
+            &s.player_a,
+            &s.token.address,
+            &STAKE,
+            &TIMEOUT
+        ),
         Err(Ok(Error::SamePlayer))
     );
 }
@@ -328,8 +349,14 @@ fn a_session_cannot_be_reused() {
     let s = Setup::new();
     s.open();
     assert_eq!(
-        s.escrow
-            .try_open_pot(&s.session_id, &s.player_a, &s.player_b, &STAKE, &TIMEOUT),
+        s.escrow.try_open_pot(
+            &s.session_id,
+            &s.player_a,
+            &s.player_b,
+            &s.token.address,
+            &STAKE,
+            &TIMEOUT
+        ),
         Err(Ok(Error::PotAlreadyExists))
     );
 }
@@ -339,11 +366,168 @@ fn timeouts_must_be_within_bounds() {
     let s = Setup::new();
     for timeout in [0, MIN_TIMEOUT_LEDGERS - 1, MAX_TIMEOUT_LEDGERS + 1] {
         assert_eq!(
-            s.escrow
-                .try_open_pot(&s.session_id, &s.player_a, &s.player_b, &STAKE, &timeout),
+            s.escrow.try_open_pot(
+                &s.session_id,
+                &s.player_a,
+                &s.player_b,
+                &s.token.address,
+                &STAKE,
+                &timeout
+            ),
             Err(Ok(Error::InvalidTimeout))
         );
     }
+}
+
+#[test]
+fn a_stake_above_the_maximum_is_a_typed_error() {
+    let s = Setup::new();
+    for amount in [MAX_STAKE_AMOUNT + 1, i128::MAX] {
+        assert_eq!(
+            s.escrow.try_open_pot(
+                &s.session_id,
+                &s.player_a,
+                &s.player_b,
+                &s.token.address,
+                &amount,
+                &TIMEOUT
+            ),
+            Err(Ok(Error::InvalidStakeAmount))
+        );
+    }
+}
+
+#[test]
+fn the_maximum_stake_can_be_staked_and_resolved() {
+    let s = Setup::new();
+    let minter = token::StellarAssetClient::new(&s.env, &s.token.address);
+    // A classic asset balance is capped at i64::MAX, a contract's at
+    // i128::MAX, so use contract addresses as the players.
+    let player_a = s
+        .env
+        .register(PvpEscrow, (&s.admin, &s.resolver, &s.token.address));
+    let player_b = s
+        .env
+        .register(PvpEscrow, (&s.admin, &s.resolver, &s.token.address));
+    minter.mint(&player_a, &MAX_STAKE_AMOUNT);
+    minter.mint(&player_b, &MAX_STAKE_AMOUNT);
+    s.escrow.open_pot(
+        &s.session_id,
+        &player_a,
+        &player_b,
+        &s.token.address,
+        &MAX_STAKE_AMOUNT,
+        &TIMEOUT,
+    );
+    s.escrow.stake(&s.session_id, &player_a);
+    s.escrow.stake(&s.session_id, &player_b);
+
+    s.escrow.resolve(&s.session_id, &player_a);
+
+    assert_eq!(s.token.balance(&player_a), 2 * MAX_STAKE_AMOUNT);
+    assert_eq!(s.escrow_balance(), 0);
+}
+
+// --- token allowlist (#81) ------------------------------------------------
+
+/// A second token with both players funded. Not yet allowed.
+fn second_token<'a>(s: &Setup<'a>) -> token::Client<'a> {
+    let sac = s.env.register_stellar_asset_contract_v2(s.admin.clone());
+    let minter = token::StellarAssetClient::new(&s.env, &sac.address());
+    minter.mint(&s.player_a, &START_BALANCE);
+    minter.mint(&s.player_b, &START_BALANCE);
+    token::Client::new(&s.env, &sac.address())
+}
+
+#[test]
+fn pots_in_different_tokens_settle_independently() {
+    let s = Setup::new();
+    let other_token = second_token(&s);
+    s.escrow.allow_token(&other_token.address);
+    assert!(s.last_auth_was(&s.admin, "allow_token"));
+    let other = BytesN::from_array(&s.env, &[8u8; 16]);
+    s.open_and_stake_both();
+    s.escrow.open_pot(
+        &other,
+        &s.player_a,
+        &s.player_b,
+        &other_token.address,
+        &200,
+        &TIMEOUT,
+    );
+    s.escrow.stake(&other, &s.player_a);
+    s.escrow.stake(&other, &s.player_b);
+    assert_eq!(s.escrow.get_pot(&other).token, other_token.address);
+
+    s.escrow.resolve(&s.session_id, &s.player_a);
+
+    assert_eq!(s.token.balance(&s.player_a), START_BALANCE + STAKE);
+    assert_eq!(other_token.balance(&s.escrow.address), 400);
+
+    s.escrow.refund(&other);
+
+    assert_eq!(other_token.balance(&s.player_a), START_BALANCE);
+    assert_eq!(other_token.balance(&s.player_b), START_BALANCE);
+    assert_eq!(other_token.balance(&s.escrow.address), 0);
+    assert_eq!(s.escrow_balance(), 0);
+}
+
+#[test]
+fn a_token_off_the_allowlist_cannot_open_a_pot() {
+    let s = Setup::new();
+    let other_token = second_token(&s);
+    assert_eq!(
+        s.escrow.try_open_pot(
+            &s.session_id,
+            &s.player_a,
+            &s.player_b,
+            &other_token.address,
+            &STAKE,
+            &TIMEOUT
+        ),
+        Err(Ok(Error::TokenNotAllowed))
+    );
+}
+
+#[test]
+fn disallowing_a_token_blocks_new_pots_but_not_open_ones() {
+    let s = Setup::new();
+    s.open();
+    s.escrow.disallow_token(&s.token.address);
+    assert!(s.last_auth_was(&s.admin, "disallow_token"));
+    assert_eq!(s.escrow.get_config().tokens, vec![&s.env]);
+
+    let other = BytesN::from_array(&s.env, &[8u8; 16]);
+    assert_eq!(
+        s.escrow.try_open_pot(
+            &other,
+            &s.player_a,
+            &s.player_b,
+            &s.token.address,
+            &STAKE,
+            &TIMEOUT
+        ),
+        Err(Ok(Error::TokenNotAllowed))
+    );
+    s.escrow.stake(&s.session_id, &s.player_a);
+    s.escrow.stake(&s.session_id, &s.player_b);
+    s.escrow.resolve(&s.session_id, &s.player_a);
+    assert_eq!(s.escrow_balance(), 0);
+}
+
+#[test]
+fn the_allowlist_ignores_duplicates_and_is_capped() {
+    let s = Setup::new();
+    s.escrow.allow_token(&s.token.address);
+    assert_eq!(s.escrow.get_config().tokens.len(), 1);
+
+    for _ in 1..MAX_ALLOWED_TOKENS {
+        s.escrow.allow_token(&Address::generate(&s.env));
+    }
+    assert_eq!(
+        s.escrow.try_allow_token(&Address::generate(&s.env)),
+        Err(Ok(Error::TooManyTokens))
+    );
 }
 
 // --- timeouts -----------------------------------------------------------
@@ -574,6 +758,7 @@ fn only_the_resolver_can_open_a_pot() {
             s.session_id.clone(),
             s.player_a.clone(),
             s.player_b.clone(),
+            s.token.address.clone(),
             STAKE,
             TIMEOUT,
         )
@@ -582,7 +767,14 @@ fn only_the_resolver_can_open_a_pot() {
 
     assert!(s
         .escrow
-        .try_open_pot(&s.session_id, &s.player_a, &s.player_b, &STAKE, &TIMEOUT)
+        .try_open_pot(
+            &s.session_id,
+            &s.player_a,
+            &s.player_b,
+            &s.token.address,
+            &STAKE,
+            &TIMEOUT
+        )
         .is_err());
 }
 
@@ -703,6 +895,25 @@ fn there_is_no_initialize_entry_point_left_to_front_run() {
         (s.admin.clone(), s.resolver.clone(), s.token.address.clone()).into_val(&s.env),
     );
     assert!(result.is_err());
+}
+
+#[test]
+fn only_the_admin_can_change_the_allowlist() {
+    let s = Setup::new();
+    let token = Address::generate(&s.env);
+    s.only_signed_by(
+        &s.resolver,
+        "allow_token",
+        (token.clone(),).into_val(&s.env),
+    );
+    assert!(s.escrow.try_allow_token(&token).is_err());
+    s.only_signed_by(
+        &s.resolver,
+        "disallow_token",
+        (s.token.address.clone(),).into_val(&s.env),
+    );
+    assert!(s.escrow.try_disallow_token(&s.token.address).is_err());
+    assert_eq!(s.escrow.get_config().tokens.len(), 1);
 }
 
 // --- events -------------------------------------------------------------
@@ -1009,6 +1220,8 @@ fn only_the_admin_can_set_the_fee() {
     );
     assert!(s.escrow.try_set_fee(&500, &Some(attacker.clone())).is_err());
     assert_eq!(s.escrow.get_config().fee_bps, 0);
+}
+
 // --- pause (#73) ----------------------------------------------------------
 
 #[test]
@@ -1019,8 +1232,14 @@ fn pause_blocks_new_pots_and_stakes() {
     assert!(s.escrow.is_paused());
 
     assert_eq!(
-        s.escrow
-            .try_open_pot(&s.session_id, &s.player_a, &s.player_b, &STAKE, &TIMEOUT),
+        s.escrow.try_open_pot(
+            &s.session_id,
+            &s.player_a,
+            &s.player_b,
+            &s.token.address,
+            &STAKE,
+            &TIMEOUT
+        ),
         Err(Ok(Error::Paused))
     );
 }

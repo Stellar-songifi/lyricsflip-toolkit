@@ -228,7 +228,11 @@ Full setup, including env variables and testnet deployment, is in
   from the authenticated session, never from a request body.
 - Custodial mode is refused on Stellar mainnet.
 
-Read [`docs/threat-model.md`](docs/threat-model.md) for what the toolkit does and does not protect against.
+Those protections are against the resolver and the players. **The contract does not protect against
+its admin**, who can replace the resolver or the contract code. Auditors should start with the
+contract's [threat model and known limitations](contracts/pvp-escrow/docs/threat-model.md).
+
+Read [`docs/threat-model.md`](docs/threat-model.md) for what the toolkit as a whole does and does not protect against.
 To report a vulnerability privately, follow [`SECURITY.md`](SECURITY.md).
 
 ## When to use something else
@@ -242,6 +246,7 @@ See [`docs/alternatives.md`](docs/alternatives.md).
 - [`docs/architecture.md`](docs/architecture.md) — components and the wager lifecycle
 - [`docs/integration-guide.md`](docs/integration-guide.md) — add stakes to your own game
 - [`docs/threat-model.md`](docs/threat-model.md) — trust assumptions and attack scenarios
+- [`contracts/pvp-escrow/docs/threat-model.md`](contracts/pvp-escrow/docs/threat-model.md) — contract audit scope: actors, assumptions, known limitations
 - [`SECURITY.md`](SECURITY.md) — supported versions and how to report a vulnerability privately
 - [`docs/alternatives.md`](docs/alternatives.md) — other Stellar escrow options
 - [`docs/mobile.md`](docs/mobile.md) — the Expo app

@@ -32,11 +32,11 @@ describe('StellarEscrowGateway boot-time contract check (#58)', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
-  function onChain(g: StellarEscrowGateway, overrides: Partial<{ resolver: string; token: string }> = {}) {
+  function onChain(g: StellarEscrowGateway, overrides: Partial<{ resolver: string; tokens: string[] }> = {}) {
     return jest.spyOn(g.client, 'getConfig').mockResolvedValue({
       admin: 'GADMINMULTISIG',
       resolver: resolver.publicKey(),
-      token: TOKEN,
+      tokens: ['CFIRSTTOKEN', TOKEN],
       ...overrides,
     } as any);
   }
@@ -57,10 +57,10 @@ describe('StellarEscrowGateway boot-time contract check (#58)', () => {
     );
   });
 
-  it('refuses to boot when the token differs', async () => {
+  it('refuses to boot when the token is not on the allowlist', async () => {
     const g = gateway(resolver);
-    onChain(g, { token: 'COTHERTOKEN' });
-    await expect(g.onApplicationBootstrap()).rejects.toThrow('its token is COTHERTOKEN, but tokenContractId is CTOKEN');
+    onChain(g, { tokens: ['COTHERTOKEN'] });
+    await expect(g.onApplicationBootstrap()).rejects.toThrow('tokenContractId CTOKEN is not on its token allowlist');
   });
 
   it('refuses to boot when the contract id is not a pvp-escrow deployment', async () => {

@@ -1,12 +1,8 @@
 import { BadRequestException, Inject, Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
-import { Keypair } from '@stellar/stellar-sdk';
-import { DEFAULTS, PVP_SETTLEMENT_OPTIONS, PvpSettlementOptions, StellarSettlementOptions } from '../options';
-import { ResolverKeyProvider } from './resolver-secret';
-import { FeeSponsor } from './fee-sponsor';
-import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
 import { Keypair, xdr } from '@stellar/stellar-sdk';
 import { DEFAULTS, PVP_SETTLEMENT_OPTIONS, PvpSettlementOptions, StellarSettlementOptions } from '../options';
 import { ResolverKeyProvider } from './resolver-secret';
+import { FeeSponsor } from './fee-sponsor';
 
 /** Ledgers (~5s each) a smart wallet has to sign and return a stake authorisation. */
 const STAKE_AUTH_VALID_LEDGERS = 60;
@@ -99,7 +95,7 @@ export class StellarEscrowGateway implements EscrowGateway, OnApplicationBootstr
   /**
    * Checks the deployed contract against this server's settings (#58): that
    * `escrowContractId` answers `get_config`, that its resolver is the key we
-   * sign with and that its token is `tokenContractId`. Logs the admin so an
+   * sign with and that `tokenContractId` is on its token allowlist. Logs the admin so an
    * operator can confirm it is the expected multisig. Throws (or warns, with
    * `configCheck: 'warn'`) on a mismatch, so a wrong contract id or a resolver
    * rotated on-chain but not here fails at boot instead of at the first pot.
@@ -113,7 +109,7 @@ export class StellarEscrowGateway implements EscrowGateway, OnApplicationBootstr
       const onChain = await this.client.getConfig();
       const resolver = await this.currentResolverAddress();
       this.logger.log(
-        `Escrow ${this.config.escrowContractId}: admin ${onChain.admin}, resolver ${onChain.resolver}, token ${onChain.token}`,
+        `Escrow ${this.config.escrowContractId}: admin ${onChain.admin}, resolver ${onChain.resolver}, tokens ${onChain.tokens.join(', ')}`,
       );
       if (onChain.resolver !== resolver) {
         problems.push(
@@ -121,8 +117,11 @@ export class StellarEscrowGateway implements EscrowGateway, OnApplicationBootstr
             '(rotate the key here or call set_resolver on-chain)',
         );
       }
-      if (onChain.token !== this.config.tokenContractId) {
-        problems.push(`its token is ${onChain.token}, but tokenContractId is ${this.config.tokenContractId}`);
+      if (!onChain.tokens.includes(this.config.tokenContractId)) {
+        problems.push(
+          `tokenContractId ${this.config.tokenContractId} is not on its token allowlist ` +
+            '(call allow_token on-chain or fix the setting)',
+        );
       }
     } catch (err) {
       problems.push(
@@ -146,13 +145,17 @@ export class StellarEscrowGateway implements EscrowGateway, OnApplicationBootstr
       const same =
         existing.playerA === params.playerA &&
         existing.playerB === params.playerB &&
+        existing.token === this.config.tokenContractId &&
         existing.stakeAmount === params.stakeAmount;
       return same
         ? { status: 'confirmed', txHash: null, deadlineLedger: existing.deadlineLedger }
         : { status: 'failed', txHash: null, error: 'A different pot already exists under this id' };
     }
     const outcome = await this.attempt('open_pot', async () =>
-      this.client.openPot(await this.resolverKeys.resolve(), params),
+      this.client.openPot(await this.resolverKeys.resolve(), {
+        ...params,
+        token: this.config.tokenContractId,
+      }),
     );
     if (outcome.status !== 'confirmed') return outcome;
     const pot = await this.safeGetPot(params.potId);
