@@ -5,10 +5,11 @@ import { AppConfig } from '../../config/configuration';
 import { ExpoPushTransport, PushTransport, RecordingPushTransport } from './expo-push.client';
 import { PushController } from './push.controller';
 import { PushService } from './push.service';
+import { PushReceipt } from './push-receipt.entity';
 import { PushToken } from './push-token.entity';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([PushToken])],
+  imports: [TypeOrmModule.forFeature([PushToken, PushReceipt])],
   controllers: [PushController],
   providers: [
     PushService,
