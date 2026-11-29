@@ -5,10 +5,12 @@ on:
     branches: [main]
     paths:
       - "contracts/**"
+      - "packages/sdk/src/pvp-escrow-client.ts"
       - ".github/workflows/contracts.yml"
   pull_request:
     paths:
       - "contracts/**"
+      - "packages/sdk/src/pvp-escrow-client.ts"
       - ".github/workflows/contracts.yml"
 
 defaults:
@@ -28,7 +30,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.84.0"
+          toolchain: "1.98.1"
           targets: wasm32v1-none
           components: rustfmt, clippy
 
@@ -65,6 +67,34 @@ jobs:
             exit 1
           fi
 
+      - name: Use Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install stellar-cli
+        # The same version deploy-contract.yml uses, as a prebuilt binary
+        # pinned by checksum. To bump, update both values together.
+        env:
+          STELLAR_CLI_VERSION: "28.0.0"
+          STELLAR_CLI_SHA256: "207544486734fccb4df1afc4a7745478f9f1e21688b2f9506f0ef36f60ce3fdc"
+        run: |
+          archive="$RUNNER_TEMP/stellar-cli.tar.gz"
+          curl -sSfL -o "$archive" "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_CLI_VERSION}/stellar-cli-${STELLAR_CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${STELLAR_CLI_SHA256}  ${archive}" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/stellar-cli"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/stellar-cli"
+          echo "$RUNNER_TEMP/stellar-cli" >> "$GITHUB_PATH"
+
+      - name: SDK types match the contract (#82)
+        # Fails if the SDK's hand-written error codes or struct shapes drift
+        # from what the CLI generates from the Wasm built above.
+        run: |
+          stellar contract bindings typescript \
+            --wasm target/wasm32v1-none/release/pvp_escrow.wasm \
+            --output-dir "$RUNNER_TEMP/pvp-bindings" --overwrite
+          node scripts/check-sdk-bindings.mjs "$RUNNER_TEMP/pvp-bindings/src/index.ts"
+
       - name: cargo test
         run: cargo test --workspace
 
@@ -74,4 +104,3 @@ jobs:
         # (fails on >15% instruction/memory growth or any new ledger
         # read/write) and the in-place upgrade test.
         run: cargo test -p pvp-escrow -- --ignored --nocapture
-        run: cargo test --workspace

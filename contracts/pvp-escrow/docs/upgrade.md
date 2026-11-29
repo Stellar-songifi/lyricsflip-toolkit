@@ -45,6 +45,10 @@ A change is safe in place only if **all** of these hold:
 
 If any box can't be ticked, use [a new deployment](#breaking-changes-new-deployment-and-drain).
 
+**0.3.0 is a breaking release** (`Pot` gained `token`, `DataKey::Token` became
+`DataKey::Tokens`): move to it with a new deployment and drain, never with
+`upgrade`.
+
 ## Runbook: in-place upgrade
 
 Variables used below:

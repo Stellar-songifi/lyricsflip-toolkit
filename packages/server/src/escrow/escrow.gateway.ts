@@ -28,6 +28,8 @@ export type PotStatus = 'open' | 'staked' | 'resolved' | 'refunded';
 export interface PotState {
   playerA: string;
   playerB: string;
+  /** The stake token contract; absent on gateways that move no tokens (mock). */
+  token?: string;
   stakeAmount: Stroops;
   playerAStaked: boolean;
   playerBStaked: boolean;

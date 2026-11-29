@@ -18,6 +18,8 @@ export type OnChainPotStatus = 'open' | 'staked' | 'resolved' | 'refunded';
 export interface OnChainPot {
   playerA: string;
   playerB: string;
+  /** The token contract both players stake and are paid in. */
+  token: string;
   stakeAmount: Stroops;
   playerAStaked: boolean;
   playerBStaked: boolean;
@@ -28,7 +30,8 @@ export interface OnChainPot {
 export interface OnChainConfig {
   admin: string;
   resolver: string;
-  token: string;
+  /** Token contracts `openPot` accepts. */
+  tokens: string[];
   /** Platform fee taken from each resolved pot, in basis points (0 = none). */
   feeBps: number;
   /** Receives the platform fee; `null` while `feeBps` is 0. */
@@ -69,6 +72,8 @@ export const PvpEscrowError = {
   NoPendingAdmin: 18,
   InvalidFee: 19,
   Paused: 17,
+  TokenNotAllowed: 20,
+  TooManyTokens: 21,
 } as const;
 
 const STATUSES: OnChainPotStatus[] = ['open', 'staked', 'resolved', 'refunded'];
@@ -92,12 +97,21 @@ export class PvpEscrowClient {
 
   openPot(
     resolver: Keypair,
-    params: { potId: string; playerA: string; playerB: string; stakeAmount: Stroops; timeoutLedgers: number },
+    params: {
+      potId: string;
+      playerA: string;
+      playerB: string;
+      /** A token contract on the allowlist (see `getConfig().tokens`). */
+      token: string;
+      stakeAmount: Stroops;
+      timeoutLedgers: number;
+    },
   ): Promise<Submission> {
     return this.invokeAsResolver(resolver, 'open_pot', [
       potIdToScVal(params.potId),
       addressToScVal(params.playerA),
       addressToScVal(params.playerB),
+      addressToScVal(params.token),
       nativeToScVal(toBigInt(params.stakeAmount), { type: 'i128' }),
       nativeToScVal(params.timeoutLedgers, { type: 'u32' }),
     ]);
@@ -310,6 +324,7 @@ export class PvpEscrowClient {
     return {
       playerA: String(raw.player_a),
       playerB: String(raw.player_b),
+      token: String(raw.token),
       stakeAmount: String(raw.stake_amount),
       playerAStaked: Boolean(raw.player_a_staked),
       playerBStaked: Boolean(raw.player_b_staked),
@@ -324,7 +339,7 @@ export class PvpEscrowClient {
     return {
       admin: String(raw.admin),
       resolver: String(raw.resolver),
-      token: String(raw.token),
+      tokens: (raw.tokens as unknown[]).map(String),
       feeBps: Number(raw.fee_bps ?? 0),
       feeRecipient: feeRecipient === null || feeRecipient === undefined ? null : String(feeRecipient),
     };

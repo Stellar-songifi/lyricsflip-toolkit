@@ -4,6 +4,28 @@ Notable changes to the contracts in this workspace. The crate version in each
 `Cargo.toml` tracks the deployed Wasm, so a bump here is what tells operators a
 redeploy is needed.
 
+## pvp-escrow 0.3.0 (multiple stake tokens)
+
+### Changed (breaking)
+
+- **Per-pot stake token.** `open_pot` takes a `token` argument (after
+  `player_b`), checked against an admin-maintained allowlist. `stake`,
+  `resolve`, `refund` and `claim_refund` use the pot's own token. `Pot` and
+  `PotOpened` gain `token`; `Config.token` becomes `Config.tokens`.
+- **Storage is not compatible** (`Pot` changed shape, `DataKey::Token` became
+  `DataKey::Tokens`). Do **not** ship this with `upgrade`: deploy a new
+  contract and drain the old one (`pvp-escrow/docs/upgrade.md`).
+- `open_pot` refuses a `stake_amount` above `MAX_STAKE_AMOUNT`
+  (`i128::MAX / 2`) with `Error::InvalidStakeAmount` (#74).
+
+### Added
+
+- `allow_token` / `disallow_token` (admin only), `TokenAllowed` /
+  `TokenDisallowed` events, `Error::TokenNotAllowed` (20) and
+  `Error::TooManyTokens` (21).
+- `pvp-escrow/docs/threat-model.md` (#80).
+- CI check that the SDK's hand-written types match the contract (#82).
+
 ## pvp-escrow 0.2.0 (admin hand-over and platform fee)
 
 ### Changed (breaking for admin tooling)

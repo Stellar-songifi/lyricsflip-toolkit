@@ -1306,7 +1306,7 @@ dependencies = [
 
 [[package]]
 name = "pvp-escrow"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "proptest",
  "soroban-sdk",

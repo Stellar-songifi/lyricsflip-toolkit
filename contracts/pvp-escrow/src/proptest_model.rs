@@ -120,9 +120,14 @@ impl World<'_> {
         match op {
             Op::Open { pot, stake } => {
                 let (a, b) = &self.players[*pot as usize];
-                let _ = self
-                    .escrow
-                    .try_open_pot(&session(&self.env, *pot), a, b, stake, &TIMEOUT);
+                let _ = self.escrow.try_open_pot(
+                    &session(&self.env, *pot),
+                    a,
+                    b,
+                    &self.token.address,
+                    stake,
+                    &TIMEOUT,
+                );
             }
             Op::Stake { pot, b } => {
                 let (pa, pb) = &self.players[*pot as usize];

@@ -54,6 +54,7 @@ struct Fixture<'a> {
     escrow: PvpEscrowClient<'a>,
     player_a: Address,
     player_b: Address,
+    token: Address,
     session_id: BytesN<16>,
 }
 
@@ -79,6 +80,7 @@ fn fixture<'a>() -> Fixture<'a> {
         env,
         player_a,
         player_b,
+        token: sac.address(),
     }
 }
 
@@ -97,8 +99,14 @@ fn measure() -> BTreeMap<&'static str, Cost> {
     let mut costs = BTreeMap::new();
 
     let f = fixture();
-    f.escrow
-        .open_pot(&f.session_id, &f.player_a, &f.player_b, &500, &1_000);
+    f.escrow.open_pot(
+        &f.session_id,
+        &f.player_a,
+        &f.player_b,
+        &f.token,
+        &500,
+        &1_000,
+    );
     costs.insert("open_pot", last(&f.env));
     f.escrow.stake(&f.session_id, &f.player_a);
     costs.insert("stake_first", last(&f.env));
@@ -109,16 +117,28 @@ fn measure() -> BTreeMap<&'static str, Cost> {
     assert_eq!(f.escrow.get_pot(&f.session_id).status, PotStatus::Resolved);
 
     let f = fixture();
-    f.escrow
-        .open_pot(&f.session_id, &f.player_a, &f.player_b, &500, &1_000);
+    f.escrow.open_pot(
+        &f.session_id,
+        &f.player_a,
+        &f.player_b,
+        &f.token,
+        &500,
+        &1_000,
+    );
     f.escrow.stake(&f.session_id, &f.player_a);
     f.escrow.stake(&f.session_id, &f.player_b);
     f.escrow.refund(&f.session_id);
     costs.insert("refund", last(&f.env));
 
     let f = fixture();
-    f.escrow
-        .open_pot(&f.session_id, &f.player_a, &f.player_b, &500, &1_000);
+    f.escrow.open_pot(
+        &f.session_id,
+        &f.player_a,
+        &f.player_b,
+        &f.token,
+        &500,
+        &1_000,
+    );
     f.escrow.stake(&f.session_id, &f.player_a);
     let deadline = f.escrow.get_pot(&f.session_id).deadline_ledger;
     f.env.ledger().set_sequence_number(deadline + 1);
