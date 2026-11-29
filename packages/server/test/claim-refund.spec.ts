@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import request from 'supertest';
 import { WagerStatus, setMockLedgerClock } from '../src';
 import { Harness, STAKE, createHarness, twoLinkedPlayers } from './harness';
 
@@ -74,6 +75,44 @@ describe('players reclaiming stakes from a timed-out pot (#63)', () => {
         status: 'failed',
         error: 'PotNotOpen',
       });
+    });
+  });
+
+  describe('the claim-refund routes (#64)', () => {
+    const post = (wagerId: string, route: string, playerId: string) =>
+      request(h.app.getHttpServer()).post(`/wagers/${wagerId}/${route}`).set('x-player', playerId).send({});
+
+    it('answers 400 before the deadline', async () => {
+      const { wager, alice } = await stakedWager();
+      const res = await post(wager.id, 'claim-refund-transaction', alice.id).expect(400);
+      expect(res.body.message).toMatch(/has not passed/);
+      await post(wager.id, 'claim-refund', alice.id).expect(400);
+    });
+
+    it('lets each player take their stake back after it, ending the wager as refunded', async () => {
+      const { wager, alice, bob } = await stakedWager();
+      passDeadline();
+      await post(wager.id, 'claim-refund-transaction', 'mallory').expect(403);
+      const tx = await post(wager.id, 'claim-refund-transaction', alice.id).expect(200);
+      expect(tx.body).toEqual({ transaction: null });
+
+      const first = await post(wager.id, 'claim-refund', alice.id).expect(200);
+      expect(first.body.status).toBe(WagerStatus.STAKED);
+      await post(wager.id, 'claim-refund-transaction', alice.id).expect(400);
+
+      const second = await post(wager.id, 'claim-refund', bob.id).expect(200);
+      expect(second.body.status).toBe(WagerStatus.REFUNDED);
+    });
+
+    it('answers 400 for a wager with no pot', async () => {
+      const { alice, bob } = await twoLinkedPlayers(h);
+      const wager = await h.wagers.create({
+        matchId: randomUUID(),
+        playerAId: alice.id,
+        playerBId: bob.id,
+        stakeAmount: STAKE,
+      });
+      await post(wager.id, 'claim-refund-transaction', alice.id).expect(400);
     });
   });
 

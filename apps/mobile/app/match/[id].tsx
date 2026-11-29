@@ -60,8 +60,7 @@ export default function Match() {
   const countdown = useCountdown(wager?.expiresAt);
 
   const loadWager = useCallback(async () => {
-    const res = await api.wagers.list().catch(() => [] as Wager[]);
-    setWager(res.find((w) => w.matchId === id) ?? null);
+    setWager(await api.wagers.forMatch(id).catch(() => null));
   }, [api, id]);
 
   useEffect(() => {

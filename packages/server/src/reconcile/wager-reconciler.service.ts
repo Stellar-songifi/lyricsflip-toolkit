@@ -1,8 +1,7 @@
 import { Inject, Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { DEFAULTS, PVP_SETTLEMENT_OPTIONS, PvpSettlementOptions } from '../options';
-import { WagerStatus } from '../wager/wager.entity';
-import { StellarService } from '../stellar/stellar.service';
+import { Wager, WagerStatus } from '../wager/wager.entity';
 import { WagerService } from '../wager/wager.service';
 
 /** Arbitrary key for the Postgres advisory lock that serialises sweeps. */
@@ -31,7 +30,6 @@ export class WagerReconcilerService implements OnApplicationBootstrap, OnModuleD
   constructor(
     private readonly wagers: WagerService,
     private readonly dataSource: DataSource,
-    private readonly stellar: StellarService,
     @Inject(PVP_SETTLEMENT_OPTIONS) private readonly options: PvpSettlementOptions,
   ) {}
 
@@ -134,50 +132,10 @@ export class WagerReconcilerService implements OnApplicationBootstrap, OnModuleD
           if (after.status !== wager.status) {
             this.logger.log(`Wager ${wager.id}: ${wager.status} → ${after.status}`);
           }
+          this.reportExhaustion(after);
         } catch (err) {
           this.logger.warn(`Reconcile of wager ${wager.id} threw: ${(err as Error).message}`);
-    const abortBeforeDeadlineLedgers =
-      this.options.reconcile?.abortBeforeDeadlineLedgers ??
-      DEFAULTS.abortBeforeDeadlineLedgers;
-    const currentLedger = await this.currentLedger();
-    const due = await this.wagers.findNeedingAttention(new Date(Date.now() - minAgeMs), {
-      currentLedger,
-      abortBeforeDeadlineLedgers,
-    });
-    for (const wager of due) {
-      try {
-        const after = await this.wagers.reconcile(wager.id, {
-          currentLedger,
-          abortBeforeDeadlineLedgers,
-        });
-        if (after.status !== wager.status) {
-          this.logger.log(`Wager ${wager.id}: ${wager.status} → ${after.status}`);
         }
-        const exhausted =
-          after.status === WagerStatus.FAILED
-            ? /^Settlement did not land after (\d+) attempts$/.exec(after.failureReason ?? '')
-            : null;
-        if (exhausted) {
-          const attempts = Number(exhausted[1]);
-          this.logger.error({
-            message: 'Wager exhausted reconciliation attempts',
-            event: 'reconciliation.exhausted',
-            wagerId: after.id,
-            attempts,
-            failureReason: after.failureReason,
-          });
-          try {
-            this.options.observability?.onReconcileExhausted?.({
-              wagerId: after.id,
-              attempts,
-              failureReason: after.failureReason as string,
-            });
-          } catch (err) {
-            this.logger.warn(`Reconcile exhaustion observer threw: ${(err as Error).message}`);
-          }
-        }
-      } catch (err) {
-        this.logger.warn(`Reconcile of wager ${wager.id} threw: ${(err as Error).message}`);
       }
     };
 
@@ -190,17 +148,24 @@ export class WagerReconcilerService implements OnApplicationBootstrap, OnModuleD
     );
   }
 
-  /**
-   * Current ledger sequence: the latest ledger from the RPC in stellar mode,
-   * or `currentMockLedger` in mock mode. Returns null when it can't be
-   * determined, in which case deadline-based aborts are skipped.
-   */
-  private async currentLedger(): Promise<number | null> {
+  /** Reports a wager that this sweep moved to `failed` by running out of attempts. */
+  private reportExhaustion(wager: Wager): void {
+    if (wager.status !== WagerStatus.FAILED) return;
+    const exhausted = /^Settlement did not land after (\d+) attempts$/.exec(wager.failureReason ?? '');
+    if (!exhausted) return;
+    const attempts = Number(exhausted[1]);
+    const failureReason = wager.failureReason as string;
+    this.logger.error({
+      message: 'Wager exhausted reconciliation attempts',
+      event: 'reconciliation.exhausted',
+      wagerId: wager.id,
+      attempts,
+      failureReason,
+    });
     try {
-      return await this.stellar.getCurrentLedger();
+      this.options.observability?.onReconcileExhausted?.({ wagerId: wager.id, attempts, failureReason });
     } catch (err) {
-      this.logger.warn(`Could not determine current ledger: ${(err as Error).message}`);
-      return null;
+      this.logger.warn(`Reconcile exhaustion observer threw: ${(err as Error).message}`);
     }
   }
 }

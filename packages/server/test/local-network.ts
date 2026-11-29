@@ -108,7 +108,7 @@ export async function tokenBalance(d: Deployment, address: string): Promise<bigi
 }
 
 export async function latestLedger(server: rpc.Server): Promise<number> {
-  return (await server.getLatestLedger()).sequence;
+  return (await server.getHealth()).latestLedger;
 }
 
 export async function deploy(): Promise<Deployment> {

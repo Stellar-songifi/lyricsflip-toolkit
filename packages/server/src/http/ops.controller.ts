@@ -1,0 +1,104 @@
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  UseGuards,
+  ValidationPipe,
+} from '@nestjs/common';
+import { WagerService } from '../wager/wager.service';
+import { MarkResolvedDto, OperatorActionDto } from './dto';
+import { OperatorId, PvpOperatorGuard } from './operator.guard';
+import { FailedWagerDto, WagerAuditDto, WagerDto } from './response.dto';
+import {
+  ApiBadRequestResponse,
+  ApiBearerAuth,
+  ApiConflictResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiTags,
+} from './swagger';
+
+/** Validates whatever global pipes the host app has, or hasn't, set up. */
+const validated = new ValidationPipe({ whitelist: true });
+
+/**
+ * Operator tooling for `failed` wagers (#57). Every action checks the on-chain
+ * pot first and writes a `pvp_wager_audit` row, whether it is applied or
+ * refused.
+ */
+@ApiTags('operator')
+@ApiBearerAuth()
+@Controller('ops/wagers')
+@UseGuards(PvpOperatorGuard)
+export class OpsController {
+  constructor(private readonly wagers: WagerService) {}
+
+  @ApiOperation({ summary: 'Failed wagers, with their failure reason and pot state' })
+  @ApiOkResponse({ type: FailedWagerDto, isArray: true })
+  @Get('failed')
+  listFailed() {
+    return this.wagers.listFailed();
+  }
+
+  @ApiOperation({ summary: 'The operator actions taken on a wager' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiOkResponse({ type: WagerAuditDto, isArray: true })
+  @Get(':id/audit')
+  audit(@Param('id', ParseUUIDPipe) id: string) {
+    return this.wagers.auditTrail(id);
+  }
+
+  @ApiOperation({ summary: 'Retry the recorded settlement of a failed wager' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiOkResponse({ type: WagerDto })
+  @ApiNotFoundResponse()
+  @ApiBadRequestResponse()
+  @ApiConflictResponse({ description: 'The pot disagrees with the action.' })
+  @Post(':id/retry-settlement')
+  @HttpCode(200)
+  retry(
+    @Param('id', ParseUUIDPipe) id: string,
+    @OperatorId() operatorId: string,
+    @Body(validated) dto: OperatorActionDto,
+  ) {
+    return this.wagers.retrySettlement(id, operatorId, dto.reason);
+  }
+
+  @ApiOperation({ summary: "Refund a failed wager's stakes" })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiOkResponse({ type: WagerDto })
+  @ApiNotFoundResponse()
+  @ApiBadRequestResponse()
+  @ApiConflictResponse({ description: 'The pot disagrees with the action.' })
+  @Post(':id/force-refund')
+  @HttpCode(200)
+  forceRefund(
+    @Param('id', ParseUUIDPipe) id: string,
+    @OperatorId() operatorId: string,
+    @Body(validated) dto: OperatorActionDto,
+  ) {
+    return this.wagers.forceRefund(id, dto.reason, operatorId);
+  }
+
+  @ApiOperation({ summary: 'Close a failed wager whose pot was settled by hand' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiOkResponse({ type: WagerDto })
+  @ApiNotFoundResponse()
+  @ApiBadRequestResponse()
+  @ApiConflictResponse({ description: 'The pot disagrees with the action.' })
+  @Post(':id/mark-resolved')
+  @HttpCode(200)
+  markResolved(
+    @Param('id', ParseUUIDPipe) id: string,
+    @OperatorId() operatorId: string,
+    @Body(validated) dto: MarkResolvedDto,
+  ) {
+    return this.wagers.markResolvedManually(id, dto.txHash, dto.reason, operatorId);
+  }
+}

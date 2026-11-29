@@ -76,7 +76,7 @@ describe('staking', () => {
     const { wager, alice } = await acceptedWager();
     h.gateway.inject('submitStake', 'fail');
 
-    await expect(h.wagers.submitStake(wager.id, alice.id, null)).rejects.toThrow(/Stake was not accepted/);
+    await expect(h.wagers.submitStake(wager.id, alice.id, null)).rejects.toThrow(/rejected by the escrow/);
     expect((await h.wagers.findById(wager.id)).playerAStakedAt).toBeNull();
   });
 
