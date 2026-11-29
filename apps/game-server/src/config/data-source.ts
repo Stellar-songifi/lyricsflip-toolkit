@@ -44,4 +44,3 @@ export const AppDataSource = new DataSource({
 // This is what the CI drift check relies on: run all migrations against a fresh database,
 // then run `schema:log` and fail if it proposes any further changes.
 export default AppDataSource;
-</｜｜DSML｜｜ parameter>

@@ -42,6 +42,7 @@ export class AuthService {
     const address = await this.sep10.verify(walletAddress, signedTransactionXdr);
     const user = await this.usersService.findOrCreateByWallet(address);
     await this.walletLinks.link(user.id, address);
+    user.walletVerifiedAt = await this.usersService.markWalletVerified(user.id);
     const accessToken = this.signAccessToken(user.id, address, user.tokenVersion ?? 0);
     const refreshToken = this.issueRefreshToken(user.id, randomBytes(16).toString('hex'));
     return { accessToken, refreshToken, user };

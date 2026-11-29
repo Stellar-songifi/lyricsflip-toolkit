@@ -1,6 +1,6 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, In, Repository } from 'typeorm';
 import { LEVEL_THRESHOLDS, PlayerLevel, User } from './entities/user.entity';
 
 export const LEADERBOARD_DEFAULT_LIMIT = 20;
@@ -79,16 +79,53 @@ export class UsersService {
       .getRawMany();
   }
 
-  /** Awards XP/score for a guess and recomputes the player's level. */
+  /**
+   * Awards XP/score for a guess and recomputes the player's level.
+   *
+   * The counters are incremented in the database, never read-then-saved, so
+   * overlapping calls all land (issue #98). The UPDATE locks the row until
+   * commit, so the level is derived from a total no other call can change.
+   */
   async awardXp(userId: string, xpGained: number, wasCorrect: boolean): Promise<User> {
-    const user = await this.findById(userId);
-    user.xp += xpGained;
-    user.score += xpGained;
-    if (wasCorrect) {
-      user.correctGuesses += 1;
-    }
-    user.level = levelForXp(user.xp);
-    return this.usersRepository.save(user);
+    return this.usersRepository.manager.transaction(async (manager) => {
+      await manager
+        .createQueryBuilder()
+        .update(User)
+        .set({
+          xp: () => '"xp" + :xpGained',
+          score: () => '"score" + :xpGained',
+          correctGuesses: () => '"correctGuesses" + :correct',
+        })
+        .where('id = :userId', { userId })
+        .setParameters({ xpGained, correct: wasCorrect ? 1 : 0 })
+        .execute();
+
+      const user = await manager.findOne(User, { where: { id: userId } });
+      if (!user) {
+        throw new NotFoundException(`User ${userId} not found`);
+      }
+      const level = levelForXp(user.xp);
+      if (user.level !== level) {
+        await manager.update(User, { id: userId }, { level });
+        user.level = level;
+      }
+      return user;
+    });
+  }
+
+  /** Counts one finished session for each player (issue #97). */
+  async recordGamePlayed(
+    userIds: string[],
+    manager: EntityManager = this.usersRepository.manager,
+  ): Promise<void> {
+    await manager.increment(User, { id: In(userIds) }, 'gamesPlayed', 1);
+  }
+
+  /** Records that the player has just proven control of their wallet (issue #97). */
+  async markWalletVerified(userId: string): Promise<Date> {
+    const walletVerifiedAt = new Date();
+    await this.usersRepository.update({ id: userId }, { walletVerifiedAt });
+    return walletVerifiedAt;
   }
 }
 
