@@ -57,6 +57,41 @@ describe('PvpEscrowClient', () => {
     });
   });
 
+  describe('assertIsClaimRefund', () => {
+    const claimCall = (contract = CONTRACT, pot = potId, who = player) =>
+      new Contract(contract).call('claim_refund', potIdToScVal(pot), addressToScVal(who));
+
+    it('accepts exactly the claim_refund it would have issued', () => {
+      const tx = envelope((b) => b.addOperation(claimCall()));
+      expect(() => client.assertIsClaimRefund(tx, potId, player)).not.toThrow();
+    });
+
+    it.each([
+      ['a different contract', () => claimCall(OTHER_CONTRACT)],
+      ['a different pot', () => claimCall(CONTRACT, randomUUID())],
+      ['a different player', () => claimCall(CONTRACT, potId, Keypair.random().publicKey())],
+    ])('rejects %s', (_, op) => {
+      const tx = envelope((b) => b.addOperation(op()));
+      expect(() => client.assertIsClaimRefund(tx, potId, player)).toThrow(InvalidStakeEnvelopeError);
+    });
+
+    it('rejects a stake call masquerading as a claim', () => {
+      const tx = envelope((b) => b.addOperation(stakeCall()));
+      expect(() => client.assertIsClaimRefund(tx, potId, player)).toThrow(/different function/);
+    });
+
+    it('rejects extra operations riding along', () => {
+      const tx = envelope((b) =>
+        b
+          .addOperation(claimCall())
+          .addOperation(
+            Operation.payment({ destination: Keypair.random().publicKey(), asset: Asset.native(), amount: '1' }),
+          ),
+      );
+      expect(() => client.assertIsClaimRefund(tx, potId, player)).toThrow(/exactly one operation/);
+    });
+  });
+
   describe('potIdToScVal', () => {
     it('encodes a UUID as its 16 raw bytes', () => {
       const value = potIdToScVal('00112233-4455-6677-8899-aabbccddeeff');
