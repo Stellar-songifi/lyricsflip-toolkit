@@ -212,7 +212,7 @@ export class PvpEscrowClient {
     }
     const unsigned = entries[0];
     const credentials = addressCredentials(unsigned) as xdr.SorobanAddressCredentials;
-    const latest = await this.rpc.server.getLatestLedger();
+    const latest = await this.rpc.withFailover((server) => server.getLatestLedger());
     const expirationLedger = latest.sequence + validForLedgers;
     // XDR values are immutable: rebuild the entry with the expiration set.
     const entry = new xdr.SorobanAuthorizationEntry({
@@ -288,7 +288,7 @@ export class PvpEscrowClient {
     relayer: string,
   ): Promise<Transaction> {
     this.assertIsStakeAuth(signedAuthEntry, potId, player);
-    const account = await this.rpc.server.getAccount(relayer);
+    const account = await this.rpc.withFailover((server) => server.getAccount(relayer));
     const transaction = new TransactionBuilder(account, {
       fee: '100',
       networkPassphrase: this.rpc.networkPassphrase,
@@ -303,7 +303,7 @@ export class PvpEscrowClient {
       )
       .setTimeout(60)
       .build();
-    const simulation = await this.rpc.server.simulateTransaction(transaction);
+    const simulation = await this.rpc.withFailover((server) => server.simulateTransaction(transaction));
     if (StellarRpc.Api.isSimulationError(simulation)) {
       throw new SimulationError('stake', this.contractId, simulation.error);
     }

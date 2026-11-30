@@ -1,15 +1,16 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { randomInt } from 'crypto';
-import { Challenge, ChallengeStatus } from './entities/challenge.entity';
+import { Challenge, ChallengeStatus, REMATCH_CONSTRAINT } from './entities/challenge.entity';
 import { GameService } from '../game/game.service';
-import { GameMode } from '../game/entities/game-session.entity';
+import { GameMode, GameSessionStatus } from '../game/entities/game-session.entity';
 import { WagerService, WalletLinkService, fromStroops } from '@lyricsflip-toolkit/server';
 import { UsersService } from '../users/users.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -27,7 +28,8 @@ const CODE_INSERT_ATTEMPTS = 2;
 type NewChallenge = Pick<
   Challenge,
   'hostUserId' | 'stakeAmount' | 'invitedUserId' | 'status' | 'expiresAt'
->;
+> &
+  Partial<Pick<Challenge, 'rematchOfSessionId'>>;
 
 /**
  * PostgreSQL reports a unique-constraint violation as SQLSTATE 23505. TypeORM
@@ -38,6 +40,14 @@ function isUniqueViolation(err: unknown): boolean {
   const error = err as { code?: string; driverError?: { code?: string } } | null;
   return (error?.code ?? error?.driverError?.code) === UNIQUE_VIOLATION;
 }
+
+/** True when the insert lost a race to another rematch of the same match. */
+function isRematchTaken(err: unknown): boolean {
+  const error = err as { constraint?: string; driverError?: { constraint?: string } } | null;
+  return (error?.constraint ?? error?.driverError?.constraint) === REMATCH_CONSTRAINT;
+}
+
+class RematchTakenError extends Error {}
 
 export interface ChallengeSummary {
   code: string;
@@ -76,24 +86,58 @@ export class ChallengesService {
       throw new BadRequestException('Link a wallet before creating a staked challenge');
     }
 
-    const challenge = await this.insertWithUniqueCode({
-      hostUserId,
-      stakeAmount: stakeAmount ?? null,
-      invitedUserId: invited?.id ?? null,
-      status: ChallengeStatus.PENDING,
-      expiresAt: new Date(Date.now() + CHALLENGE_TTL_MS),
-    });
+    const challenge = await this.insertWithUniqueCode(
+      this.pendingChallenge(hostUserId, stakeAmount ?? null, invited?.id ?? null),
+    );
+    if (invited) await this.invite(challenge, invited.id, 'challenged you');
 
-    if (invited) {
-      const host = await this.users.findById(hostUserId);
-      const stake = stakeAmount ? ` for ${fromStroops(stakeAmount)}` : '';
-      await this.notifications.push(
-        invited.id,
-        'challenge.invite',
-        `${host.username} challenged you${stake}. Code ${challenge.code}.`,
-        { url: deepLink.challenge(challenge.code), code: challenge.code },
-      );
+    return this.toSummary(challenge);
+  }
+
+  /**
+   * Challenges the opponent of a finished head-to-head match again, at the
+   * same stake. Either player may call it. The first call creates a challenge
+   * addressed to the other; later calls return that same challenge, so the
+   * opponent's "Rematch" finds it (and accepts it) instead of making a rival
+   * one. Nothing is staked until the challenge is accepted.
+   */
+  async rematch(sessionId: string, userId: string): Promise<ChallengeSummary> {
+    const session = await this.gameService.requireParticipant(sessionId, userId);
+    if (session.mode !== GameMode.HEAD_TO_HEAD) {
+      throw new BadRequestException('Only head-to-head matches can be rematched');
     }
+    if (session.status !== GameSessionStatus.FINISHED) {
+      throw new BadRequestException('Only a finished match can be rematched');
+    }
+    const opponentId = session.playerIds.find((id) => id !== userId);
+    if (!opponentId) {
+      throw new BadRequestException('This match had no opponent');
+    }
+
+    const existing = await this.findLiveRematch(sessionId);
+    if (existing) return this.toSummary(existing);
+
+    const original = await this.challengesRepository.findOne({
+      where: { gameSessionId: sessionId },
+    });
+    const stakeAmount = original?.stakeAmount ?? null;
+    if (stakeAmount && !(await this.walletLinks.getAddress(userId))) {
+      throw new BadRequestException('Link a wallet before creating a staked challenge');
+    }
+
+    let challenge: Challenge;
+    try {
+      challenge = await this.insertWithUniqueCode({
+        ...this.pendingChallenge(userId, stakeAmount, opponentId),
+        rematchOfSessionId: sessionId,
+      });
+    } catch (err) {
+      if (!(err instanceof RematchTakenError)) throw err;
+      const winner = await this.findLiveRematch(sessionId);
+      if (!winner) throw new ConflictException('Could not start the rematch; try again');
+      return this.toSummary(winner);
+    }
+    await this.invite(challenge, opponentId, 'wants a rematch');
 
     return this.toSummary(challenge);
   }
@@ -189,9 +233,48 @@ export class ChallengesService {
         return await this.challengesRepository.save(challenge);
       } catch (err) {
         if (!isUniqueViolation(err)) throw err;
+        if (isRematchTaken(err)) throw new RematchTakenError();
       }
     }
     throw new InternalServerErrorException('Could not generate a unique challenge code');
+  }
+
+  private pendingChallenge(
+    hostUserId: string,
+    stakeAmount: string | null,
+    invitedUserId: string | null,
+  ): NewChallenge {
+    return {
+      hostUserId,
+      stakeAmount,
+      invitedUserId,
+      status: ChallengeStatus.PENDING,
+      expiresAt: new Date(Date.now() + CHALLENGE_TTL_MS),
+    };
+  }
+
+  private async invite(challenge: Challenge, invitedUserId: string, verb: string): Promise<void> {
+    const host = await this.users.findById(challenge.hostUserId);
+    const stake = challenge.stakeAmount ? ` for ${fromStroops(challenge.stakeAmount)}` : '';
+    await this.notifications.push(
+      invitedUserId,
+      'challenge.invite',
+      `${host.username} ${verb}${stake}. Code ${challenge.code}.`,
+      { url: deepLink.challenge(challenge.code), code: challenge.code },
+    );
+  }
+
+  /** The match's rematch challenge, unless there is none or it has expired. */
+  private async findLiveRematch(sessionId: string): Promise<Challenge | null> {
+    const found = await this.challengesRepository.findOne({
+      where: {
+        rematchOfSessionId: sessionId,
+        status: In([ChallengeStatus.PENDING, ChallengeStatus.ACCEPTED]),
+      },
+    });
+    if (!found) return null;
+    const current = await this.expireIfDue(found);
+    return current.status === ChallengeStatus.EXPIRED ? null : current;
   }
 
   private randomCode(): string {

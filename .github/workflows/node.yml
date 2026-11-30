@@ -47,6 +47,31 @@ jobs:
       - name: Lint mobile
         run: npm run lint -w @lyricsflip-toolkit/mobile
 
+  sdk-docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run TypeDoc (fails on any warning)
+        run: npm run docs -w @lyricsflip-toolkit/sdk
+
+      - name: Fail if the committed API docs are out of date
+        run: |
+          if [ -n "$(git status --porcelain -- packages/sdk/docs/api)" ]; then
+            git diff -- packages/sdk/docs/api
+            echo "::error::API docs are out of date. Run 'npm run docs -w @lyricsflip-toolkit/sdk' and commit the result."
+            exit 1
+          fi
+
   openapi-drift:
     runs-on: ubuntu-latest
     steps:

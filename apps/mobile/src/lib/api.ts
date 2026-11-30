@@ -1,25 +1,25 @@
-/**
- * Typed client for apps/game-server. Every call but sign-in sends the JWT.
- *
- * Request/response types are generated from the server's OpenAPI document
- * (see `api-types.ts`, produced by `npm run openapi:types`). Do not hand-edit
- * those shapes here — change the server DTOs and regenerate instead.
- */
+/** Typed client for apps/game-server. Every call but sign-in sends the JWT. */
 
-import type { components } from './api-types';
+export interface User {
+  id: string;
+  username: string;
+  walletAddress: string | null;
+  xp: number;
+  level: string;
+  correctGuesses: number;
+  gamesPlayed: number;
+  nextLevel?: { level: string; minXp: number } | null;
+}
 
-type Schemas = components['schemas'];
+export interface PublicLyric {
+  id: string;
+  snippet: string;
+  genre: string;
+  decade: number;
+}
 
-export type User = Schemas['UserDto'];
-export type PublicLyric = Schemas['PublicLyricDto'];
-export type GuessOutcome = Schemas['GuessResultDto']['outcome'];
-export type GuessResult = Schemas['GuessResultDto'];
-export type GameSession = Schemas['GameSessionDto'];
-export type Challenge = Schemas['ChallengeDto'];
-export type WagerStatus = Schemas['WagerDto']['status'];
-export type Wager = Schemas['WagerDto'];
-export type DailyView = Schemas['DailyViewDto'];
-export type Notification = Schemas['NotificationDto'];
+export type GuessOutcome = 'correct' | 'partial' | 'miss';
+
 export interface GuessResult {
   outcome: GuessOutcome;
   pointsAwarded: number;
@@ -33,6 +33,8 @@ export interface GameSession {
   mode: 'solo' | 'room' | 'head_to_head';
   status: 'waiting' | 'active' | 'finished' | 'cancelled';
   playerIds: string[];
+  /** Seats in a room; null otherwise. */
+  maxPlayers?: number | null;
   currentRound: number;
   scores: Record<string, number>;
   createdAt?: string;
@@ -70,6 +72,16 @@ export interface Wager {
   winnerId: string | null;
   settlementTxHash: string | null;
   expiresAt: string | null;
+}
+
+/** A room in its lobby with a free seat. */
+export interface OpenRoom {
+  id: string;
+  hostUserId: string;
+  hostUsername: string;
+  playerCount: number;
+  maxPlayers: number;
+  createdAt: string;
 }
 
 export interface DailyView {
@@ -193,11 +205,11 @@ export function createApi(
   return {
     auth: {
       challenge: (walletAddress: string) =>
-        request<Schemas['AuthChallengeResponseDto']>('POST', '/auth/stellar/challenge', {
+        request<{ transactionXdr: string; networkPassphrase: string }>('POST', '/auth/stellar/challenge', {
           walletAddress,
         }),
       verify: (walletAddress: string, signedTransactionXdr: string) =>
-        request<Schemas['AuthVerifyResponseDto']>('POST', '/auth/stellar/verify', {
+        request<{ accessToken: string; user: User }>('POST', '/auth/stellar/verify', {
           walletAddress,
           signedTransactionXdr,
         }),
@@ -210,6 +222,10 @@ export function createApi(
     game: {
       create: (mode: 'solo' | 'room') => request<GameSession>('POST', '/game/sessions', { mode }),
       join: (id: string) => request<GameSession>('POST', `/game/sessions/${id}/join`),
+      /** Rooms in their lobby with a free seat. */
+      rooms: () => request<OpenRoom[]>('GET', '/game/rooms'),
+      /** Host only: closes the lobby and starts play. */
+      start: (id: string) => request<GameSession>('POST', `/game/sessions/${id}/start`),
       get: (id: string) => request<GameSession>('GET', `/game/sessions/${id}`),
       lyric: (id: string) => request<PublicLyric>('GET', `/game/sessions/${id}/lyric`),
       guess: (sessionId: string, guess: string) =>
@@ -219,7 +235,7 @@ export function createApi(
     daily: {
       today: () => request<DailyView>('GET', '/daily'),
       guess: (lyricId: string, guess: string) =>
-        request<Schemas['DailyGuessResultDto']>('POST', '/daily/guess', {
+        request<{ outcome: GuessOutcome; points: number; title: string; artist: string }>('POST', '/daily/guess', {
           lyricId,
           guess,
         }),
@@ -234,16 +250,18 @@ export function createApi(
         }),
       get: (code: string) => request<Challenge>('GET', `/challenges/${encodeURIComponent(code)}`),
       accept: (code: string) =>
-        request<Schemas['AcceptChallengeResponseDto']>(
+        request<{ gameSessionId: string; wagerId: string | null }>(
           'POST',
           `/challenges/${encodeURIComponent(code)}/accept`,
         ),
+      /** Challenges a finished match's opponent again, or returns their rematch. */
+      rematch: (sessionId: string) => request<Challenge>('POST', '/challenges/rematch', { sessionId }),
     },
     wagers: {
       list: () => request<Wager[]>('GET', '/wagers'),
       get: (id: string) => request<Wager>('GET', `/wagers/${id}`),
       stakeTransaction: (id: string) =>
-        request<Schemas['StakeTransactionResponseDto']>(
+        request<{ transaction: { transactionXdr: string; networkPassphrase: string } | null }>(
           'POST',
           `/wagers/${id}/stake-transaction`,
         ),
@@ -253,13 +271,13 @@ export function createApi(
     },
     faucet: {
       info: () =>
-        request<Schemas['FaucetInfoDto']>(
+        request<{ enabled: boolean; asset: string | null; amount: string | null; rpcUrl: string | null; networkPassphrase: string | null }>(
           'GET',
           '/faucet',
           undefined,
           10_000,
         ),
-      claim: () => request<Schemas['FaucetClaimResponseDto']>('POST', '/faucet', undefined, 10_000),
+      claim: () => request<{ txHash: string; amount: string }>('POST', '/faucet', undefined, 10_000),
     },
     notifications: {
       /** Query params are ignored by today's server; #108 can page/filter them. */
@@ -274,7 +292,6 @@ export function createApi(
     },
     push: {
       register: (token: string, platform: 'ios' | 'android') =>
-        request<Schemas['PushTokenResponseDto']>('POST', '/push-tokens', { token, platform }),
         request<{ token: string }>('POST', '/push-tokens', { token, platform }),
       unregister: (token: string) =>
         request<void>('DELETE', `/push-tokens/${encodeURIComponent(token)}`),

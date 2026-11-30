@@ -1,17 +1,38 @@
-import { useState } from 'react';
-import { TextInput } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { ScrollView, TextInput } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Body, Button, ErrorText, Screen, Title, styles } from '../src/components/ui';
+import type { OpenRoom } from '../src/lib/api';
 import { useSession } from '../src/lib/session';
-import { colors } from '../src/lib/theme';
+import { colors, spacing } from '../src/lib/theme';
+
+const REFRESH_MS = 3000;
 
 export default function Rooms() {
   const { api } = useSession();
   const router = useRouter();
+  const [rooms, setRooms] = useState<OpenRoom[] | null>(null);
   const [roomId, setRoomId] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      setRooms(await api.game.rooms());
+      setListError(null);
+    } catch (err) {
+      setListError((err as Error).message);
+    }
+  }, [api]);
+
+  useEffect(() => {
+    void refresh();
+    const timer = setInterval(() => void refresh(), REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [refresh]);
 
   async function create() {
+    setError(null);
     try {
       const session = await api.game.create('room');
       router.push(`/play/${session.id}`);
@@ -20,30 +41,50 @@ export default function Rooms() {
     }
   }
 
-  async function join() {
+  async function join(id: string) {
+    setError(null);
     try {
-      const session = await api.game.join(roomId.trim());
+      const session = await api.game.join(id);
       router.push(`/play/${session.id}`);
     } catch (err) {
       setError((err as Error).message);
+      // The room may have filled or started since it was listed.
+      void refresh();
     }
   }
 
   return (
     <Screen>
       <Title>Rooms</Title>
-      <Body muted>Everyone plays the same lyrics. Share the room id so friends can join.</Body>
+      <Body muted>Everyone plays the same lyrics. Join an open room or create your own.</Body>
       <Button label="Create a room" onPress={create} />
+      <ScrollView contentContainerStyle={{ gap: spacing.sm }}>
+        {rooms === null ? (
+          listError ? null : <Body muted>Looking for rooms…</Body>
+        ) : rooms.length === 0 ? (
+          <Body muted>No open rooms right now.</Body>
+        ) : (
+          rooms.map((room) => (
+            <Button
+              key={room.id}
+              label={`Join ${room.hostUsername}'s room · ${room.playerCount}/${room.maxPlayers}`}
+              variant="secondary"
+              onPress={() => void join(room.id)}
+            />
+          ))
+        )}
+      </ScrollView>
+      <ErrorText>{listError}</ErrorText>
       <TextInput
         style={styles.input}
-        placeholder="Room id"
+        placeholder="Or enter a room id"
         placeholderTextColor={colors.muted}
         accessibilityLabel="Room id"
         value={roomId}
         onChangeText={setRoomId}
         autoCapitalize="none"
       />
-      <Button label="Join" variant="secondary" onPress={join} disabled={!roomId.trim()} />
+      <Button label="Join by id" variant="secondary" onPress={() => void join(roomId.trim())} disabled={!roomId.trim()} />
       <ErrorText>{error}</ErrorText>
     </Screen>
   );

@@ -144,3 +144,87 @@ describe('challenges schema', () => {
     expect(onCode?.unique).toBe(true);
   });
 });
+
+describe('ChallengesService rematch (#90)', () => {
+  function rematchSetup(stakeAmount: string | null, status = 'finished') {
+    const rows: Array<Record<string, any>> = [{ gameSessionId: 'session', stakeAmount }];
+    const repo = {
+      create: jest.fn((input: Record<string, unknown>) => ({ ...input })),
+      save: jest.fn(async (row: Record<string, unknown>) => {
+        if (!rows.includes(row)) rows.push(row);
+        return row;
+      }),
+      findOne: jest.fn(
+        async ({ where }: { where: Record<string, unknown> }) =>
+          rows.find((row) =>
+            where.rematchOfSessionId
+              ? row.rematchOfSessionId === where.rematchOfSessionId && row.status !== 'expired'
+              : row.gameSessionId === where.gameSessionId,
+          ) ?? null,
+      ),
+    };
+    const games = {
+      requireParticipant: jest.fn(async () => ({
+        mode: 'head_to_head',
+        status,
+        playerIds: ['alice', 'bob'],
+      })),
+    };
+    const wallets = { getAddress: jest.fn(async () => 'GADDRESS') };
+    const users = { findById: jest.fn(async (id: string) => ({ id, username: id })) };
+    const notifications = { push: jest.fn(async () => undefined) };
+    const service = new ChallengesService(
+      repo as never,
+      games as never,
+      {} as never,
+      wallets as never,
+      users as never,
+      notifications as never,
+    );
+    return { service, repo, rows, notifications };
+  }
+
+  it('challenges the previous opponent at the same stake', async () => {
+    const { service, rows, notifications } = rematchSetup('50000000');
+
+    const summary = await service.rematch('session', 'bob');
+
+    expect(summary).toMatchObject({ hostUserId: 'bob', stakeAmount: '50000000', status: 'pending' });
+    expect(rows[1]).toMatchObject({ invitedUserId: 'alice', rematchOfSessionId: 'session' });
+    expect(notifications.push).toHaveBeenCalledWith(
+      'alice',
+      'challenge.invite',
+      expect.stringContaining('rematch'),
+      expect.objectContaining({ code: summary.code }),
+    );
+  });
+
+  it('gives the second player the same challenge instead of a rival one', async () => {
+    const { service, repo, notifications } = rematchSetup(null);
+
+    const first = await service.rematch('session', 'alice');
+    const second = await service.rematch('session', 'bob');
+
+    expect(second.code).toBe(first.code);
+    expect(repo.save).toHaveBeenCalledTimes(1);
+    expect(notifications.push).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns the winner when both players insert at once', async () => {
+    const { service, repo, rows } = rematchSetup(null);
+    repo.save.mockImplementationOnce(async () => {
+      rows.push({ code: 'WINNER', rematchOfSessionId: 'session', status: 'pending', expiresAt: new Date(Date.now() + 60_000) });
+      throw Object.assign(new Error('duplicate'), {
+        driverError: { code: '23505', constraint: 'UQ_challenges_live_rematch' },
+      });
+    });
+
+    await expect(service.rematch('session', 'alice')).resolves.toMatchObject({ code: 'WINNER' });
+    expect(repo.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a match that has not finished', async () => {
+    const { service } = rematchSetup(null, 'active');
+    await expect(service.rematch('session', 'alice')).rejects.toThrow(/finished/);
+  });
+});

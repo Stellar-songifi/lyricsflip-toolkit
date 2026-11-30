@@ -66,9 +66,7 @@ function createMockSessionsRepo() {
   };
 }
 
-/** An in-memory stand-in for the TypeORM repository, so this needs no Postgres. */
-function setup(roundsPerSession: number, requestId?: string) {
-function setup(roundsPerSession: number, roundSeconds = 20) {
+function setup(roundsPerSession: number, roundSeconds = 20, requestId?: string) {
   const repo = createMockSessionsRepo();
   const lyrics = {
     getRandom: jest.fn(async () => LYRIC),
@@ -190,12 +188,12 @@ describe('GameService session length', () => {
 
   it('finishes early when the lyric pool runs dry mid-game (issue #37)', async () => {
     const { service, lyrics, events } = setup(10);
-    // Only two lyrics exist, but the session is configured for five rounds.
+    // Only three lyrics exist, but the session is configured for five rounds.
     lyrics.count.mockResolvedValueOnce(5);
     let served = 0;
     lyrics.getRandom.mockImplementation(async () => {
       served += 1;
-      if (served > 2) {
+      if (served > 3) {
         const { NotFoundException } = await import('@nestjs/common');
         throw new NotFoundException('No lyrics available');
       }
@@ -315,7 +313,7 @@ describe('GameService restart persistence (issue #2)', () => {
 
 describe('GameService submitGuess concurrency (issues #27, #28)', () => {
   it('threads the request id into both asynchronous domain events', async () => {
-    const { service, events } = setup(1, 'request-123');
+    const { service, events } = setup(1, 20, 'request-123');
     const session = await service.createSession('host', GameMode.SOLO, { rounds: 1 });
 
     await service.submitGuess(session.id, 'host', 'Thrift Shop');
@@ -333,6 +331,30 @@ describe('GameService submitGuess concurrency (issues #27, #28)', () => {
   it('sums every awarded point exactly once under 20 concurrent guesses', async () => {
     const { service, repo, events } = setup(20);
     const session = await service.createSession('host', GameMode.SOLO, { rounds: 20 });
+
+    const results = await Promise.all(
+      Array.from({ length: 20 }, () => service.submitGuess(session.id, 'host', 'Thrift Shop')),
+    );
+
+    const awardedTotal = results.reduce((sum, result) => sum + result.pointsAwarded, 0);
+    const finishEmissions = events.emit.mock.calls.filter(
+      ([eventName]) => eventName === 'game.session.finished',
+    );
+    expect(finishEmissions).toHaveLength(1);
+    expect(repo.manager.findOne).toHaveBeenCalledWith(
+      expect.anything(),
+      { where: { id: session.id }, lock: { mode: 'pessimistic_write' } },
+    );
+    expect(repo.findOne).toHaveBeenCalledTimes(1);
+    expect(repo.findOne).toHaveBeenCalledWith({ where: { id: session.id } });
+
+    const finalSession = await service.getSession(session.id);
+    expect(finalSession.scores.host).toBe(awardedTotal);
+    expect(finalSession.status).toBe(GameSessionStatus.FINISHED);
+    expect(finishEmissions[0][1].scores).toEqual(finalSession.scores);
+  });
+});
+
 describe('GameService round deadline', () => {
   /**
    * Returns a fake clock. `tick(ms)` advances the virtual time and nothing
@@ -439,22 +461,6 @@ describe('GameService round deadline', () => {
     expect(reloaded.currentRound).toBe(1);
   });
 
-    const awardedTotal = results.reduce((sum, result) => sum + result.pointsAwarded, 0);
-    const finishEmissions = events.emit.mock.calls.filter(
-      ([eventName]) => eventName === 'game.session.finished',
-    );
-    expect(finishEmissions).toHaveLength(1);
-    expect(repo.manager.findOne).toHaveBeenCalledWith(
-      expect.anything(),
-      { where: { id: session.id }, lock: { mode: 'pessimistic_write' } },
-    );
-    expect(repo.findOne).toHaveBeenCalledTimes(1);
-    expect(repo.findOne).toHaveBeenCalledWith({ where: { id: session.id } });
-
-    const finalSession = await service.getSession(session.id);
-    expect(finalSession.scores.host).toBe(awardedTotal);
-    expect(finalSession.status).toBe(GameSessionStatus.FINISHED);
-    expect(finishEmissions[0][1].scores).toEqual(finalSession.scores);
   it('closeExpiredRound advances the round after the deadline passes', async () => {
     const clock = makeClock();
     const { service, events } = setup(3, 20);
@@ -538,6 +544,52 @@ describe('GameService.requireParticipant (issue #29)', () => {
     const session = await service.createSession('player1', GameMode.SOLO);
     await expect(service.requireParticipant(session.id, 'intruder')).rejects.toThrow(
       ForbiddenException,
+    );
+  });
+});
+
+describe('GameService room lobby (#89)', () => {
+  it('waits in the lobby, with no card shown, until the host starts it', async () => {
+    const { service } = setup(5);
+    const room = await service.createSession('host', GameMode.ROOM);
+    await service.joinSession(room.id, 'guest');
+
+    expect(room.status).toBe(GameSessionStatus.WAITING);
+    await expect(service.getCurrentLyric(room.id)).rejects.toThrow(/hasn't started/);
+    await expect(service.submitGuess(room.id, 'host', 'x')).rejects.toThrow(/not active/);
+    await expect(service.startRoom(room.id, 'guest')).rejects.toThrow(ForbiddenException);
+
+    const started = await service.startRoom(room.id, 'host');
+    expect(started.status).toBe(GameSessionStatus.ACTIVE);
+    expect(started.roundStartedAt).toBeInstanceOf(Date);
+    await expect(service.startRoom(room.id, 'host')).rejects.toThrow(/not waiting/);
+    await expect(service.joinSession(room.id, 'late')).rejects.toThrow(/already started/);
+    // A player already seated can still come back.
+    await expect(service.joinSession(room.id, 'guest')).resolves.toBeDefined();
+  });
+
+  it('rejects the join past maxPlayers, even when joins arrive together', async () => {
+    const { service } = setup(5);
+    const room = await service.createSession('host', GameMode.ROOM, { maxPlayers: 3 });
+
+    const joins = await Promise.allSettled(
+      ['a', 'b', 'c'].map((id) => service.joinSession(room.id, id)),
+    );
+
+    expect(joins.map((j) => j.status)).toEqual(['fulfilled', 'fulfilled', 'rejected']);
+    expect((await service.getSession(room.id)).playerIds).toEqual(['host', 'a', 'b']);
+    await expect(service.joinSession(room.id, 'd')).rejects.toThrow(/full/);
+  });
+
+  it('validates maxPlayers', async () => {
+    const { service } = setup(5);
+    for (const maxPlayers of [1, 51, 2.5]) {
+      await expect(service.createSession('host', GameMode.ROOM, { maxPlayers })).rejects.toThrow(
+        /maxPlayers/,
+      );
+    }
+    await expect(service.createSession('host', GameMode.SOLO, { maxPlayers: 4 })).rejects.toThrow(
+      /only applies to rooms/,
     );
   });
 });

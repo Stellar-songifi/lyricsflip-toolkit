@@ -243,6 +243,7 @@ See [`docs/alternatives.md`](docs/alternatives.md).
 
 ## Docs
 
+- [SDK API reference](packages/sdk/docs/api/README.md): generated from the source of `packages/sdk`.
 - [`docs/architecture.md`](docs/architecture.md) — components and the wager lifecycle
 - [`docs/integration-guide.md`](docs/integration-guide.md) — add stakes to your own game
 - [`docs/threat-model.md`](docs/threat-model.md) — trust assumptions and attack scenarios

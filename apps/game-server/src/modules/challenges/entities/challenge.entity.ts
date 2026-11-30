@@ -6,6 +6,8 @@ export enum ChallengeStatus {
   EXPIRED = 'expired',
 }
 
+export const REMATCH_CONSTRAINT = 'UQ_challenges_live_rematch';
+
 /**
  * A short-lived invite code for a head-to-head match. Carries the intended
  * stake (if any) so the joiner doesn't need to negotiate it separately —
@@ -13,6 +15,11 @@ export enum ChallengeStatus {
  * the wager in one step. See README.md#wagers-and-settlement.
  */
 @Entity('challenges')
+// One open or accepted rematch per finished match, even if both players tap at once.
+@Index(REMATCH_CONSTRAINT, ['rematchOfSessionId'], {
+  unique: true,
+  where: `"status" IN ('pending', 'accepted')`,
+})
 export class Challenge {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -42,6 +49,10 @@ export class Challenge {
 
   @Column({ type: 'uuid', nullable: true })
   wagerId: string | null;
+
+  /** The finished session this challenge is a rematch of, if it is one. */
+  @Column({ type: 'uuid', nullable: true })
+  rematchOfSessionId: string | null;
 
   @Column({ type: 'timestamp' })
   expiresAt: Date;

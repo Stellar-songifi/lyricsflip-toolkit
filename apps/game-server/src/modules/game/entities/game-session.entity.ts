@@ -12,6 +12,11 @@ export enum GameMode {
   HEAD_TO_HEAD = 'head_to_head',
 }
 
+/** Seats in a room when its host doesn't ask for a number. */
+export const DEFAULT_ROOM_MAX_PLAYERS = 8;
+export const MIN_ROOM_MAX_PLAYERS = 2;
+export const MAX_ROOM_MAX_PLAYERS = 50;
+
 export enum GameSessionStatus {
   /** Created, but not playable yet (a staked match waits for both stakes). */
   WAITING = 'waiting',
@@ -47,6 +52,10 @@ export class GameSession {
 
   @Column({ type: 'uuid', array: true, default: () => "'{}'" })
   playerIds: string[];
+
+  /** Seats in a room, host included. `null` for other modes. */
+  @Column({ type: 'int', nullable: true, default: null })
+  maxPlayers: number | null;
 
   @Column({ type: 'uuid', nullable: true })
   currentLyricId: string | null;

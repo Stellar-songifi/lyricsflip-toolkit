@@ -10,8 +10,15 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { In, Raw, Repository } from 'typeorm';
-import { GameSession, GameSessionStatus, GameMode } from './entities/game-session.entity';
+import { EntityManager, In, Raw, Repository } from 'typeorm';
+import {
+  DEFAULT_ROOM_MAX_PLAYERS,
+  GameMode,
+  GameSession,
+  GameSessionStatus,
+  MAX_ROOM_MAX_PLAYERS,
+  MIN_ROOM_MAX_PLAYERS,
+} from './entities/game-session.entity';
 import { LyricsService } from '../lyrics/lyrics.service';
 import { UsersService } from '../users/users.service';
 import { GuessOutcome, scoreGuess } from './scoring';
@@ -52,6 +59,19 @@ export interface SessionFinishedEvent {
   scores: Record<string, number>;
 }
 
+/** Most rooms one discovery request returns. */
+const OPEN_ROOMS_LIMIT = 50;
+
+/** A room waiting in its lobby with a free seat. */
+export interface OpenRoom {
+  id: string;
+  hostUserId: string;
+  hostUsername: string;
+  playerCount: number;
+  maxPlayers: number;
+  createdAt: Date;
+}
+
 /** Options for {@link GameService.createSession}. */
 export interface CreateSessionOptions {
   /** Stay `waiting` until {@link GameService.activate}, for a staked match. */
@@ -66,6 +86,8 @@ export interface CreateSessionOptions {
    * test modes or time-attack variants.
    */
   roundSeconds?: number;
+  /** Seats in a room, host included. Rooms only; defaults to {@link DEFAULT_ROOM_MAX_PLAYERS}. */
+  maxPlayers?: number;
 }
 
 /**
@@ -112,7 +134,8 @@ export class GameService {
   /**
    * Starts a session. With `waitForStakes`, it stays `waiting` until
    * {@link activate} is called, so a staked match can't be played before
-   * both stakes are confirmed.
+   * both stakes are confirmed. A room always starts `waiting`: it is a lobby
+   * until its host calls {@link startRoom}.
    *
    * The session's length comes from `ROUNDS_PER_SESSION` unless `options.rounds`
    * overrides it. It is stored on the session, so changing the environment
@@ -135,9 +158,24 @@ export class GameService {
     ) {
       throw new BadRequestException('roundSeconds must be a positive integer');
     }
-    const totalRounds =
+    const isRoom = mode === GameMode.ROOM;
+    if (options.maxPlayers !== undefined) {
+      if (!isRoom) {
+        throw new BadRequestException('maxPlayers only applies to rooms');
+      }
+      if (
+        !Number.isInteger(options.maxPlayers) ||
+        options.maxPlayers < MIN_ROOM_MAX_PLAYERS ||
+        options.maxPlayers > MAX_ROOM_MAX_PLAYERS
+      ) {
+        throw new BadRequestException(
+          `maxPlayers must be an integer from ${MIN_ROOM_MAX_PLAYERS} to ${MAX_ROOM_MAX_PLAYERS}`,
+        );
+      }
+    }
+    const totalRounds: number =
       options.rounds ?? this.configService.get('roundsPerSession', { infer: true });
-    const roundSeconds =
+    const roundSeconds: number =
       options.roundSeconds ?? this.configService.get('roundSeconds', { infer: true });
 
     const available = await this.lyricsService.count();
@@ -148,17 +186,19 @@ export class GameService {
     }
 
     const lyric = await this.lyricsService.getRandom();
-    const roundStartedAt = new Date(this.now());
 
     const session = this.sessionsRepository.create({
       mode,
-      status: options.waitForStakes ? GameSessionStatus.WAITING : GameSessionStatus.ACTIVE,
+      status:
+        isRoom || options.waitForStakes ? GameSessionStatus.WAITING : GameSessionStatus.ACTIVE,
       playerIds: [hostUserId],
+      maxPlayers: isRoom ? (options.maxPlayers ?? DEFAULT_ROOM_MAX_PLAYERS) : null,
       currentLyricId: lyric.id,
       currentRound: 1,
       totalRounds,
       roundSeconds,
-      roundStartedAt,
+      // A room's first deadline starts when the host starts the game.
+      roundStartedAt: isRoom ? null : new Date(this.now()),
       scores: { [hostUserId]: 0 },
       currentStreak: {},
       seenLyricIds: [lyric.id],
@@ -167,24 +207,89 @@ export class GameService {
     return this.sessionsRepository.save(session);
   }
 
+  /**
+   * Adds a player. The row is locked so simultaneous joins can't take more
+   * seats than there are. Re-joining a session you're already in is a no-op.
+   */
   async joinSession(sessionId: string, userId: string): Promise<GameSession> {
-    const session = await this.getSession(sessionId);
-    if (session.status === GameSessionStatus.FINISHED || session.status === GameSessionStatus.CANCELLED) {
-      throw new BadRequestException('This session is over');
-    }
-    if (session.mode === GameMode.SOLO && !session.playerIds.includes(userId)) {
-      throw new BadRequestException('Solo sessions only take one player');
-    }
-    if (session.mode === GameMode.HEAD_TO_HEAD && session.playerIds.length >= 2) {
-      throw new BadRequestException('Head-to-head sessions only take two players');
-    }
-    if (!session.playerIds.includes(userId)) {
-      session.playerIds.push(userId);
+    return this.sessionsRepository.manager.transaction(async (manager) => {
+      const session = await this.lockSession(manager, sessionId);
+      if (
+        session.status === GameSessionStatus.FINISHED ||
+        session.status === GameSessionStatus.CANCELLED
+      ) {
+        throw new BadRequestException('This session is over');
+      }
+      if (session.playerIds.includes(userId)) return session;
+
+      if (session.mode === GameMode.SOLO) {
+        throw new BadRequestException('Solo sessions only take one player');
+      }
+      if (session.mode === GameMode.HEAD_TO_HEAD && session.playerIds.length >= 2) {
+        throw new BadRequestException('Head-to-head sessions only take two players');
+      }
+      if (session.mode === GameMode.ROOM) {
+        if (session.status !== GameSessionStatus.WAITING) {
+          throw new BadRequestException('This room has already started');
+        }
+        if (session.playerIds.length >= (session.maxPlayers ?? DEFAULT_ROOM_MAX_PLAYERS)) {
+          throw new BadRequestException('This room is full');
+        }
+      }
+
+      session.playerIds = [...session.playerIds, userId];
       session.scores[userId] = 0;
       session.currentStreak[userId] = 0;
-      await this.sessionsRepository.save(session);
-    }
-    return session;
+      return manager.save(GameSession, session);
+    });
+  }
+
+  /** Closes a room's lobby and starts the first round. Only the host may. */
+  async startRoom(sessionId: string, userId: string): Promise<GameSession> {
+    return this.sessionsRepository.manager.transaction(async (manager) => {
+      const session = await this.lockSession(manager, sessionId);
+      if (session.mode !== GameMode.ROOM) {
+        throw new BadRequestException('Only rooms are started by a host');
+      }
+      if (session.playerIds[0] !== userId) {
+        throw new ForbiddenException('Only the host can start the room');
+      }
+      if (session.status !== GameSessionStatus.WAITING) {
+        throw new BadRequestException('This room is not waiting to start');
+      }
+      session.status = GameSessionStatus.ACTIVE;
+      session.roundStartedAt = new Date(this.now());
+      return manager.save(GameSession, session);
+    });
+  }
+
+  /** Rooms still in their lobby with a free seat, newest first. */
+  async listOpenRooms(): Promise<OpenRoom[]> {
+    const rooms = await this.sessionsRepository
+      .createQueryBuilder('session')
+      .where('session.mode = :mode', { mode: GameMode.ROOM })
+      .andWhere('session.status = :status', { status: GameSessionStatus.WAITING })
+      .andWhere('cardinality(session.playerIds) < COALESCE(session.maxPlayers, :seats)', {
+        seats: DEFAULT_ROOM_MAX_PLAYERS,
+      })
+      .orderBy('session.createdAt', 'DESC')
+      .take(OPEN_ROOMS_LIMIT)
+      .getMany();
+
+    return Promise.all(
+      rooms.map(async (room) => {
+        const hostUserId = room.playerIds[0];
+        const host = await this.usersService.findById(hostUserId);
+        return {
+          id: room.id,
+          hostUserId,
+          hostUsername: host.username,
+          playerCount: room.playerIds.length,
+          maxPlayers: room.maxPlayers ?? DEFAULT_ROOM_MAX_PLAYERS,
+          createdAt: room.createdAt,
+        };
+      }),
+    );
   }
 
   /** Makes a waiting session playable. No-op if it's already active. */
@@ -222,6 +327,8 @@ export class GameService {
       order: { createdAt: 'DESC' },
       take: Math.min(limit, 100),
     });
+  }
+
   async requireParticipant(sessionId: string, userId: string): Promise<GameSession> {
     const session = await this.getSession(sessionId);
     if (!session.playerIds.includes(userId)) {
@@ -232,10 +339,14 @@ export class GameService {
 
   async getCurrentLyric(sessionId: string): Promise<PublicLyric> {
     const session = await this.getSession(sessionId);
+    // Showing the card in the lobby would hand early joiners a head start.
+    if (session.mode === GameMode.ROOM && session.status === GameSessionStatus.WAITING) {
+      throw new BadRequestException("This room hasn't started yet");
+    }
     if (!session.currentLyricId) {
       throw new BadRequestException('Session has no active card');
     }
-    return toPublicLyric(await this.lyricsService.findById(session.currentLyricId), session);
+    return this.toPublicLyric(await this.lyricsService.findById(session.currentLyricId), session);
   }
 
   /**
@@ -243,8 +354,8 @@ export class GameService {
    * submitted. Scores absent players 0 for the round and advances (or
    * finishes) the session exactly as a normal guess would.
    *
-   * Safe to call repeatedly: it is a no-op if the session is not active, if
-   * the deadline has not yet passed, or if all players already answered.
+   * Safe to call repeatedly: it is a no-op if the session is not active or
+   * the deadline has not yet passed.
    * Returns `true` when it advanced the round, `false` otherwise.
    */
   async closeExpiredRound(sessionId: string): Promise<boolean> {
@@ -255,71 +366,16 @@ export class GameService {
       });
       if (!session) return null;
       if (session.status !== GameSessionStatus.ACTIVE) return null;
-      if (!session.roundStartedAt) return null;
+      if (!session.roundStartedAt || this.now() < deadlineOf(session)) return null;
 
-      const deadlineMs =
-        new Date(session.roundStartedAt).getTime() + session.roundSeconds * 1000;
-      if (this.now() < deadlineMs) return null;
-
-      // Award 0 to any player who hasn't answered yet this round. We track
-      // "answered" by checking whether scores changed in this round; since we
-      // can't distinguish that from earlier rounds on a plain score field, we
-      // close the round for everyone — the round advancement is the closure.
-      let justFinished = false;
-      let nextLyric: { id: string; snippet: string; genre: string; decade: number } | null = null;
-
-      if (session.currentRound >= session.totalRounds) {
-        const result = await manager.update(
-          GameSession,
-          { id: sessionId, status: GameSessionStatus.ACTIVE },
-          {
-            status: GameSessionStatus.FINISHED,
-            currentLyricId: null,
-            roundStartedAt: null,
-            scores: session.scores,
-            currentStreak: session.currentStreak,
-          },
-        );
-        if (!result.affected) return null;
-        session.status = GameSessionStatus.FINISHED;
-        session.currentLyricId = null;
-        session.roundStartedAt = null;
-        justFinished = true;
-      } else {
-        const next = await this.lyricsService.getRandom(session.seenLyricIds);
-        const now = new Date(this.now());
-        session.seenLyricIds = [...session.seenLyricIds, next.id];
-        session.currentLyricId = next.id;
-        session.currentRound += 1;
-        session.roundStartedAt = now;
-        nextLyric = next;
-        await manager.save(GameSession, session);
-      }
-
-      return { session, justFinished, nextLyric };
+      return { session, ...(await this.advanceRound(manager, session)) };
     });
 
     if (!locked) return false;
 
     const { session, justFinished, nextLyric } = locked;
-
-    if (justFinished) {
-      const finished: SessionFinishedEvent = {
-        sessionId,
-        mode: session.mode,
-        playerIds: [...session.playerIds],
-        scores: { ...session.scores },
-      };
-      this.eventEmitter.emit('game.session.finished', finished);
-    }
-
-    if (nextLyric) {
-      this.eventEmitter.emit('round.advanced', {
-        sessionId,
-        lyric: toPublicLyric(nextLyric, session),
-      });
-    }
-
+    if (justFinished) this.emitFinished(session);
+    if (nextLyric) this.eventEmitter.emit('round.advanced', { sessionId, lyric: nextLyric });
     return true;
   }
 
@@ -328,7 +384,6 @@ export class GameService {
    * takes a pessimistic write lock on the session row, so two guesses that
    * arrive together (two players, or a double-tap over HTTP and the socket)
    * can no longer both read the same row and race to `save()` (issue #27).
-   * Only the lyric lookup and the session write happen inside the lock;
    * `awardXp` and the emitted events happen after commit.
    *
    * A guess submitted after the round deadline scores 0 and is treated as a
@@ -341,13 +396,7 @@ export class GameService {
    */
   async submitGuess(sessionId: string, userId: string, guessText: string): Promise<GuessResult> {
     const locked = await this.sessionsRepository.manager.transaction(async (manager) => {
-      const session = await manager.findOne(GameSession, {
-        where: { id: sessionId },
-        lock: { mode: 'pessimistic_write' },
-      });
-      if (!session) {
-        throw new NotFoundException(`Game session ${sessionId} not found`);
-      }
+      const session = await this.lockSession(manager, sessionId);
       if (session.status !== GameSessionStatus.ACTIVE) {
         throw new BadRequestException('Session is not active');
       }
@@ -358,11 +407,7 @@ export class GameService {
         throw new BadRequestException('Player is not part of this session');
       }
 
-      // Check whether the round deadline has passed.
-      const deadlineMs = session.roundStartedAt
-        ? new Date(session.roundStartedAt).getTime() + session.roundSeconds * 1000
-        : Infinity;
-      const isExpired = this.now() > deadlineMs;
+      const isExpired = this.now() > deadlineOf(session);
       const roundAnswers = session.roundAnswers ?? {};
       const roundKey = String(session.currentRound);
       const answersThisRound = roundAnswers[roundKey] ?? {};
@@ -373,205 +418,162 @@ export class GameService {
       const lyric = await this.lyricsService.findById(session.currentLyricId);
       const streak = session.currentStreak[userId] ?? 0;
 
-      let finalOutcome: GuessOutcome;
-      let finalPoints: number;
-
-      if (isExpired) {
-        // Late guess: counts as a miss, scores 0.
-        finalOutcome = GuessOutcome.MISS;
-        finalPoints = 0;
-      } else {
+      // A late guess counts as a miss and scores 0.
+      let outcome = GuessOutcome.MISS;
+      let points = 0;
+      if (!isExpired) {
         // A guess can name either the title or the artist — score against both
         // and keep whichever classifies better.
         const byTitle = scoreGuess(guessText, lyric.title, lyric.difficulty, streak);
         const byArtist = scoreGuess(guessText, lyric.artist, lyric.difficulty, streak);
-        ({ outcome: finalOutcome, points: finalPoints } =
-          byArtist.points > byTitle.points ? byArtist : byTitle);
+        ({ outcome, points } = byArtist.points > byTitle.points ? byArtist : byTitle);
       }
 
-      if (finalOutcome === GuessOutcome.CORRECT) {
+      if (outcome === GuessOutcome.CORRECT) {
         session.currentStreak[userId] = streak + 1;
-      } else if (finalOutcome === GuessOutcome.MISS) {
+      } else if (outcome === GuessOutcome.MISS) {
         session.currentStreak[userId] = 0;
       }
+      session.scores[userId] = (session.scores[userId] ?? 0) + points;
 
-      session.scores[userId] = (session.scores[userId] ?? 0) + finalPoints;
-
-      // Record this player's answer for the current round. The round only
-      // advances once every player in the session has answered.
-      answersThisRound[userId] = { outcome: finalOutcome, points: finalPoints };
+      answersThisRound[userId] = { outcome, points };
       roundAnswers[roundKey] = answersThisRound;
       session.roundAnswers = roundAnswers;
 
-      const allAnswered = session.playerIds.every((id) => Boolean(answersThisRound[id]));
-
-      let nextLyric: PublicLyric | null = null;
-      let justFinished = false;
-      if (session.currentRound >= session.totalRounds) {
-        const result = await manager.update(
-          GameSession,
-          { id: sessionId, status: GameSessionStatus.ACTIVE },
-          {
-            status: GameSessionStatus.FINISHED,
-            currentLyricId: null,
-            roundStartedAt: null,
-            scores: session.scores,
-            currentStreak: session.currentStreak,
-          },
-        );
-        if (!result.affected) {
-          throw new ConflictException('Session was already finished');
-        }
-        session.status = GameSessionStatus.FINISHED;
-        session.currentLyricId = null;
-        session.roundStartedAt = null;
-        // A conditional update, not an unconditional save()
-        session.status = GameSessionStatus.FINISHED;
-        justFinished = true;
+      const roundOver =
+        isExpired || session.playerIds.every((id) => Boolean(answersThisRound[id]));
+      let advance: RoundAdvance = { justFinished: false, nextLyric: null };
+      if (roundOver) {
+        advance = await this.advanceRound(manager, session);
       } else {
-        // Guard against a shrinking pool: if no unseen lyric is left, finish
-        // the session early instead of letting getRandom throw mid-game
-        // (issue #37).
-        const next = await this.lyricsService.getRandom(session.seenLyricIds);
-        if (!next) {
-          session.status = GameSessionStatus.FINISHED;
-          justFinished = true;
-        } else {
-          session.currentLyricId = next.id;
-          session.currentRound += 1;
-          session.seenLyricIds = [...session.seenLyricIds, next.id];
-          nextLyric = toPublicLyric(next);
-        }
-      }
-
-      await manager.save(session);
-
-      return {
-        session,
-        nextLyric,
-        justFinished,
-        pointsAwarded: finalPoints,
-        streak: session.currentStreak[userId] ?? 0,
-      };
-    });
-
-    const { session, nextLyric, justFinished, pointsAwarded, streak } = locked;
-
-    if (justFinished) {
-      let waitingForOpponent = false;
-      if (!allAnswered) {
-        // Other players still owe an answer for this card; keep the round
-        // where it is and let this player wait.
-        waitingForOpponent = true;
-      } else if (session.currentRound >= session.totalRounds) {
-        // A conditional update, not an unconditional save()
-        justFinished = true;
-      } else {
-        // Advance to the next round with a fresh card.
-        const next = await this.lyricsService.getRandom(session.seenLyricIds);
-        const now = new Date(this.now());
-        session.seenLyricIds = [...session.seenLyricIds, next.id];
-        session.currentLyricId = next.id;
-        session.currentRound += 1;
-        session.roundStartedAt = now;
-        nextLyric = toPublicLyric(next, session);
         await manager.save(GameSession, session);
-        session.currentRound += 1;
-        session.currentLyricId = next.id;
-        session.seenLyricIds = [...session.seenLyricIds, next.id];
-        nextLyric = toPublicLyric(next);
       }
 
-      await manager.save(session);
-
-      return {
-        session,
-        userId,
-        finalOutcome,
-        finalPoints,
-        nextLyric,
-        justFinished,
-        waitingForOpponent,
-      };
+      return { session, outcome, points, waitingForOpponent: !roundOver, ...advance };
     });
 
-    const {
-      session,
-      userId: scoredUserId,
-      finalOutcome,
-      finalPoints,
-      nextLyric,
-      justFinished,
-      waitingForOpponent,
-    } = locked;
+    const { session, outcome, points, nextLyric, justFinished, waitingForOpponent } = locked;
 
-    if (finalOutcome === GuessOutcome.CORRECT) {
-      await this.usersService.awardXp(scoredUserId, finalPoints);
+    if (outcome === GuessOutcome.CORRECT) {
+      await this.usersService.awardXp(userId, points, true);
     }
 
     if (justFinished) {
       // Reload after commit so settlement uses the canonical finished scores.
-      const finishedSession = await this.getSession(sessionId);
-      const finished: SessionFinishedEvent = {
-        requestId: this.requestContext?.requestId,
-        sessionId,
-        mode: finishedSession.mode,
-        playerIds: [...finishedSession.playerIds],
-        scores: { ...finishedSession.scores },
-      };
-      this.eventEmitter.emit('game.session.finished', finished);
-      const finished: SessionFinishedEvent = {
-        sessionId,
-      await this.sessionsRepository.update(
-        { id: session.id, status: GameSessionStatus.ACTIVE },
-        { status: GameSessionStatus.FINISHED },
-      );
-      session.status = GameSessionStatus.FINISHED;
-      this.eventEmitter.emit('game.session.finished', {
-        sessionId: session.id,
-        mode: session.mode,
-        playerIds: session.playerIds,
-        scores: session.scores,
-      } satisfies SessionFinishedEvent);
+      this.emitFinished(await this.getSession(sessionId));
     }
 
     this.eventEmitter.emit('guess.submitted', {
       requestId: this.requestContext?.requestId,
       sessionId,
       userId,
-      outcome: finalOutcome,
-      points: finalPoints,
+      outcome,
+      points,
     });
 
     return {
-      outcome: GuessOutcome.CORRECT,
-      pointsAwarded,
-      streak,
-      outcome: finalOutcome,
-      pointsAwarded: finalPoints,
-      streak: session.currentStreak[scoredUserId] ?? 0,
+      outcome,
+      pointsAwarded: points,
+      streak: session.currentStreak[userId] ?? 0,
       nextLyric,
       sessionStatus: session.status,
       totalRounds: session.totalRounds,
       waitingForOpponent,
     };
   }
+
+  private async lockSession(manager: EntityManager, sessionId: string): Promise<GameSession> {
+    const session = await manager.findOne(GameSession, {
+      where: { id: sessionId },
+      lock: { mode: 'pessimistic_write' },
+    });
+    if (!session) {
+      throw new NotFoundException(`Game session ${sessionId} not found`);
+    }
+    return session;
+  }
+
+  /**
+   * Ends the current round of a locked, active session: deals the next card,
+   * or finishes the session after the last round. A shrinking pool with no
+   * unseen lyric left also finishes it, rather than failing mid-game (#37).
+   */
+  private async advanceRound(manager: EntityManager, session: GameSession): Promise<RoundAdvance> {
+    let next: Awaited<ReturnType<LyricsService['getRandom']>> | null = null;
+    if (session.currentRound < session.totalRounds) {
+      try {
+        next = await this.lyricsService.getRandom(session.seenLyricIds);
+      } catch (err) {
+        if (!(err instanceof NotFoundException)) throw err;
+      }
+    }
+
+    if (next) {
+      session.seenLyricIds = [...session.seenLyricIds, next.id];
+      session.currentLyricId = next.id;
+      session.currentRound += 1;
+      session.roundStartedAt = new Date(this.now());
+      await manager.save(GameSession, session);
+      return { justFinished: false, nextLyric: this.toPublicLyric(next, session) };
+    }
+
+    const finished = {
+      status: GameSessionStatus.FINISHED,
+      currentLyricId: null,
+      roundStartedAt: null,
+    };
+    // A conditional update, not an unconditional save(), so a session can only
+    // finish once.
+    const result = await manager.update(
+      GameSession,
+      { id: session.id, status: GameSessionStatus.ACTIVE },
+      {
+        ...finished,
+        scores: session.scores,
+        currentStreak: session.currentStreak,
+        roundAnswers: session.roundAnswers,
+      },
+    );
+    if (!result.affected) {
+      throw new ConflictException('Session was already finished');
+    }
+    Object.assign(session, finished);
+    return { justFinished: true, nextLyric: null };
+  }
+
+  private emitFinished(session: GameSession): void {
+    const event: SessionFinishedEvent = {
+      requestId: this.requestContext?.requestId,
+      sessionId: session.id,
+      mode: session.mode,
+      playerIds: [...session.playerIds],
+      scores: { ...session.scores },
+    };
+    this.eventEmitter.emit('game.session.finished', event);
+  }
+
+  private toPublicLyric(
+    lyric: { id: string; snippet: string; genre: string; decade: number },
+    session: Pick<GameSession, 'roundStartedAt' | 'roundSeconds'>,
+  ): PublicLyric {
+    return {
+      id: lyric.id,
+      snippet: lyric.snippet,
+      genre: lyric.genre,
+      decade: lyric.decade,
+      roundEndsAt: session.roundStartedAt ? deadlineOf(session) : this.now() + session.roundSeconds * 1000,
+    };
+  }
 }
 
-function toPublicLyric(
-  lyric: { id: string; snippet: string; genre: string; decade: number },
-  session: { roundStartedAt: Date | null; roundSeconds: number },
-): PublicLyric {
-  const startedAt = session.roundStartedAt ? new Date(session.roundStartedAt).getTime() : Date.now();
-function toPublicLyric(lyric: { id: string; snippet: string; genre: string; decade: number }): PublicLyric {
-  return { id: lyric.id, snippet: lyric.snippet, genre: lyric.genre, decade: lyric.decade };
-  return {
-    id: lyric.id,
-    snippet: lyric.snippet,
-    genre: lyric.genre,
-    decade: lyric.decade,
-    roundEndsAt: startedAt + session.roundSeconds * 1000,
-  };
+interface RoundAdvance {
+  justFinished: boolean;
+  nextLyric: PublicLyric | null;
 }
-  };
+
+/** When the current round closes, in ms. A round that hasn't started never does. */
+function deadlineOf(session: Pick<GameSession, 'roundStartedAt' | 'roundSeconds'>): number {
+  return session.roundStartedAt
+    ? new Date(session.roundStartedAt).getTime() + session.roundSeconds * 1000
+    : Infinity;
 }
