@@ -10,6 +10,7 @@ import {
   xdr,
 } from '@stellar/stellar-sdk';
 import { bytesToHex } from './bytes';
+import { PvpEscrowEvent, decodePvpEscrowEvents } from './events';
 
 /** Any valid account id works as the source of a read-only simulation. */
 const SIMULATION_SOURCE = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF';
@@ -28,6 +29,39 @@ export interface Submission {
   ledger?: number;
   returnValue?: unknown;
   error?: string;
+  /**
+   * The contract's events. Only set on a `confirmed` submission that asked for
+   * them with {@link SubmitOptions.eventsFrom}.
+   */
+  events?: PvpEscrowEvent[];
+  /**
+   * Set when this client built the transaction with a fallback inclusion fee
+   * because fresh fee stats were unavailable. A `pending` submission carrying
+   * it may take long to land, or never do.
+   */
+  feeFallback?: FeeFallback;
+}
+
+export interface SubmitOptions {
+  /**
+   * A pvp-escrow contract id: decode its events into {@link Submission.events}.
+   * Costs no extra RPC request.
+   */
+  eventsFrom?: string;
+}
+
+/** Why, and with what, a transaction was built without fresh fee stats. */
+export interface FeeFallback {
+  reason: string;
+  /** `cached`: the last good p90. `floor`: none was ever fetched. */
+  source: 'cached' | 'floor';
+  /** The inclusion fee used, in stroops. */
+  fee: string;
+}
+
+/** Where the SDK reports degraded behaviour. `console` satisfies it. */
+export interface Logger {
+  warn(message: string): void;
 }
 
 export interface SorobanRpcOptions {
@@ -53,9 +87,19 @@ export interface SorobanRpcOptions {
   tryAgainAttempts?: number;
   /** Immediate retries, with a refreshed sequence number, after `txBAD_SEQ`. Default 3. */
   badSeqRetries?: number;
+  /** Receives the SDK's warnings. Default `console`. */
+  logger?: Logger;
+  /**
+   * Called when a transaction is about to be built with a fallback inclusion
+   * fee. Throw from it to abort the build, so nothing is submitted and the
+   * caller can retry later.
+   */
+  onFeeFallback?: (fallback: FeeFallback) => void;
 }
 
 const DEFAULT_MAX_FEE = 10_000_000n;
+/** The network's minimum inclusion fee, used only when no better one is known. */
+const FLOOR_INCLUSION_FEE = '100';
 export const DEFAULT_HTTP_TIMEOUT_MS = 15_000;
 
 /**
@@ -82,6 +126,12 @@ export class SorobanRpc {
   private readonly sequences = new Map<string, string>();
   /** Tail of the queue of submissions per source account. */
   private readonly sourceLocks = new Map<string, Promise<void>>();
+  private readonly logger: Logger;
+  private readonly onFeeFallback?: (fallback: FeeFallback) => void;
+  /** The most recent inclusion fee derived from good fee stats. */
+  private lastGoodFee?: string;
+  /** Transactions built here with a fallback fee. */
+  private readonly feeFallbacks = new WeakMap<Transaction | FeeBumpTransaction, FeeFallback>();
 
   constructor(options: SorobanRpcOptions) {
     this.server = new rpc.Server(options.rpcUrl, { allowHttp: options.rpcUrl.startsWith('http://') });
@@ -101,6 +151,8 @@ export class SorobanRpc {
     this.pollAttempts = options.pollAttempts ?? 30;
     this.tryAgainAttempts = options.tryAgainAttempts ?? 5;
     this.badSeqRetries = options.badSeqRetries ?? 3;
+    this.logger = options.logger ?? console;
+    this.onFeeFallback = options.onFeeFallback;
   }
 
   /**
@@ -116,18 +168,29 @@ export class SorobanRpc {
     timeoutSeconds = this.timeoutSeconds,
   ): Promise<Transaction> {
     const account = typeof source === 'string' ? await this.server.getAccount(source) : source;
+    const { fee, fallback } = await this.inclusionFee();
     const transaction = new TransactionBuilder(account, {
-      fee: await this.inclusionFee(),
+      fee,
       networkPassphrase: this.networkPassphrase,
     })
       .addOperation(new Contract(contractId).call(method, ...args))
       .setTimeout(timeoutSeconds)
       .build();
+    // Not `prepareTransaction`: it throws away the diagnostic events that say
+    // which contract error a failed simulation hit.
+    let prepared: Transaction;
     try {
-      return await this.server.prepareTransaction(transaction);
+      const simulation = await this.server.simulateTransaction(transaction, undefined, undefined, true);
+      if (rpc.Api.isSimulationError(simulation)) {
+        throw new SimulationError(method, contractId, simulation.error, simulation.events);
+      }
+      prepared = rpc.assembleTransaction(transaction, simulation).build();
     } catch (err) {
+      if (err instanceof SimulationError) throw err;
       throw new SimulationError(method, contractId, err);
     }
+    if (fallback) this.feeFallbacks.set(prepared, fallback);
+    return prepared;
   }
 
   /** Simulates a read-only call and returns its decoded result. Costs nothing. */
@@ -142,7 +205,7 @@ export class SorobanRpc {
       .build();
     const simulation = await this.server.simulateTransaction(transaction);
     if (rpc.Api.isSimulationError(simulation)) {
-      throw new SimulationError(method, contractId, simulation.error);
+      throw new SimulationError(method, contractId, simulation.error, simulation.events);
     }
     if (!rpc.Api.isSimulationSuccess(simulation) || !simulation.result) {
       throw new SimulationError(method, contractId, 'no return value');
@@ -164,14 +227,17 @@ export class SorobanRpc {
   async submitSequenced(
     signer: Keypair,
     build: (account: Account) => Promise<Transaction>,
+    options: SubmitOptions = {},
   ): Promise<Submission> {
     const source = signer.publicKey();
+    let built: Transaction | undefined;
     type Queued = { done: Submission } | { hash: string };
     const queued = await this.withSourceLock<Queued>(source, async () => {
       for (let attempt = 0; ; attempt++) {
         const cached = this.sequences.get(source) ?? (await this.server.getAccount(source)).sequenceNumber();
         // TransactionBuilder bumps the account it is given; hand it a copy.
         const transaction = await build(new Account(source, cached));
+        built = transaction;
         transaction.sign(signer);
         const hash = hashHex(transaction);
         let sent: rpc.Api.SendTransactionResponse;
@@ -202,8 +268,8 @@ export class SorobanRpc {
         return { hash };
       }
     });
-    if ('done' in queued) return queued.done;
-    return this.waitFor(queued.hash);
+    const submission = 'done' in queued ? queued.done : await this.waitFor(queued.hash, options);
+    return this.withFeeFallback(submission, built);
   }
 
   /** Runs `task` after every earlier task for `source` has finished. */
@@ -231,9 +297,13 @@ export class SorobanRpc {
   }
 
   /** Signs with `signers` and submits. */
-  async signAndSubmit(transaction: Transaction, signers: Keypair[]): Promise<Submission> {
+  async signAndSubmit(
+    transaction: Transaction,
+    signers: Keypair[],
+    options: SubmitOptions = {},
+  ): Promise<Submission> {
     for (const signer of signers) transaction.sign(signer);
-    return this.submit(transaction);
+    return this.submit(transaction, options);
   }
 
   /**
@@ -241,7 +311,17 @@ export class SorobanRpc {
    * `sendTransaction` only queues; a queued transaction can still fail, so
    * this polls before reporting anything as confirmed.
    */
-  async submit(transaction: Transaction | FeeBumpTransaction): Promise<Submission> {
+  async submit(
+    transaction: Transaction | FeeBumpTransaction,
+    options: SubmitOptions = {},
+  ): Promise<Submission> {
+    return this.withFeeFallback(await this.sendAndWait(transaction, options), transaction);
+  }
+
+  private async sendAndWait(
+    transaction: Transaction | FeeBumpTransaction,
+    options: SubmitOptions,
+  ): Promise<Submission> {
     const hash = hashHex(transaction);
     let sent: rpc.Api.SendTransactionResponse;
     for (let attempt = 0; ; attempt++) {
@@ -267,29 +347,67 @@ export class SorobanRpc {
       };
     }
     // PENDING, or DUPLICATE (this exact transaction is already in flight).
-    return this.waitFor(hash);
+    return this.waitFor(hash, options);
   }
 
   /** Polls a submitted transaction; `pending` if it isn't visible yet. */
-  async waitFor(hash: string): Promise<Submission> {
+  async waitFor(hash: string, options: SubmitOptions = {}): Promise<Submission> {
     try {
       const result = await this.server.pollTransaction(hash, {
         attempts: this.pollAttempts,
         sleepStrategy: rpc.LinearSleepStrategy,
       });
-      return toSubmission(hash, result);
+      return this.withEvents(toSubmission(hash, result), result, options);
     } catch (err) {
       return { status: 'pending', hash, error: `Could not confirm: ${message(err)}` };
     }
   }
 
   /** Looks a transaction up once, for reconciliation. */
-  async lookup(hash: string): Promise<Submission> {
+  async lookup(hash: string, options: SubmitOptions = {}): Promise<Submission> {
     try {
-      return toSubmission(hash, await this.server.getTransaction(hash));
+      const result = await this.server.getTransaction(hash);
+      return this.withEvents(toSubmission(hash, result), result, options);
     } catch (err) {
       return { status: 'pending', hash, error: `Lookup failed: ${message(err)}` };
     }
+  }
+
+  /**
+   * The pvp-escrow events of a transaction, given its hash (one `getTransaction`
+   * request) or a `getTransaction` result already in hand (none). Pass
+   * `contractId` to ignore other contracts. A failed transaction has no events;
+   * a hash the node can't find throws, since its events are unknown.
+   */
+  async transactionEvents(
+    source: string | rpc.Api.GetTransactionResponse,
+    contractId?: string,
+  ): Promise<PvpEscrowEvent[]> {
+    const result = typeof source === 'string' ? await this.server.getTransaction(source) : source;
+    if (result.status === rpc.Api.GetTransactionStatus.NOT_FOUND) {
+      throw new Error('Transaction not found, so its events are unknown');
+    }
+    return decodePvpEscrowEvents(result, contractId);
+  }
+
+  /** Decoding must never change what is known about the transaction itself. */
+  private withEvents(
+    submission: Submission,
+    result: rpc.Api.GetTransactionResponse,
+    { eventsFrom }: SubmitOptions,
+  ): Submission {
+    if (eventsFrom === undefined || submission.status !== 'confirmed') return submission;
+    try {
+      return { ...submission, events: decodePvpEscrowEvents(result, eventsFrom) };
+    } catch (err) {
+      this.logger.warn(`Could not decode the events of ${submission.hash}: ${message(err)}`);
+      return submission;
+    }
+  }
+
+  private withFeeFallback(submission: Submission, transaction?: Transaction | FeeBumpTransaction): Submission {
+    const feeFallback = transaction && this.feeFallbacks.get(transaction);
+    return feeFallback ? { ...submission, feeFallback } : submission;
   }
 
   /**
@@ -312,6 +430,8 @@ export class SorobanRpc {
       this.networkPassphrase,
     );
     transaction.sign(feeSource);
+    const fallback = this.feeFallbacks.get(inner);
+    if (fallback) this.feeFallbacks.set(transaction, fallback);
     return { transaction, maxFee: BigInt(transaction.fee) };
   }
 
@@ -324,24 +444,64 @@ export class SorobanRpc {
     return parsed;
   }
 
-  /** p90 of recent Soroban inclusion fees, capped at `maxFee`. */
-  private async inclusionFee(): Promise<string> {
+  /**
+   * p90 of recent Soroban inclusion fees, capped at `maxFee`. If the stats are
+   * unavailable it warns, and uses the last good value or else the floor.
+   */
+  private async inclusionFee(): Promise<{ fee: string; fallback?: FeeFallback }> {
+    let reason: string;
     try {
       const stats = await this.server.getFeeStats();
       const p90 = BigInt(stats.sorobanInclusionFee.p90);
-      if (p90 <= 0n) return '100';
-      return (p90 < this.maxFee ? p90 : this.maxFee).toString();
-    } catch {
-      return '100';
+      if (p90 > 0n) {
+        this.lastGoodFee = (p90 < this.maxFee ? p90 : this.maxFee).toString();
+        return { fee: this.lastGoodFee };
+      }
+      reason = `the reported p90 inclusion fee is ${p90}`;
+    } catch (err) {
+      reason = `getFeeStats failed: ${message(err)}`;
     }
+    const fallback: FeeFallback = {
+      reason,
+      source: this.lastGoodFee === undefined ? 'floor' : 'cached',
+      fee: this.lastGoodFee ?? FLOOR_INCLUSION_FEE,
+    };
+    const using = fallback.source === 'cached' ? 'the last known-good fee' : 'the minimum fee';
+    this.logger.warn(`Inclusion fee fallback (${reason}): using ${using}, ${fallback.fee} stroops`);
+    this.onFeeFallback?.(fallback);
+    return { fee: fallback.fee, fallback };
   }
 }
 
 export class SimulationError extends Error {
-  constructor(method: string, contractId: string, cause: unknown) {
+  /**
+   * The contract error code decoded from the simulation's diagnostic events.
+   * `null`: they show the failure was not a contract error. `undefined`: there
+   * were no error events to decode.
+   */
+  readonly contractErrorCode: number | null | undefined;
+
+  constructor(method: string, contractId: string, cause: unknown, events: xdr.DiagnosticEvent[] = []) {
     super(`Simulation of ${method} on ${contractId} failed: ${message(cause)}`);
     this.name = 'SimulationError';
+    this.contractErrorCode = decodeContractErrorCode(events);
   }
+}
+
+/**
+ * Reads the error a simulation failed with from its diagnostic events (oldest
+ * first). The host publishes an `error` event, with the `SCError` as its second
+ * topic, in each frame the failure passes through; the last one is what the
+ * call as a whole failed with, so an error a contract caught earlier is ignored.
+ */
+export function decodeContractErrorCode(events: xdr.DiagnosticEvent[]): number | null | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const [name, value] = events[i].event.body.v0.topics;
+    if (name?.type !== 'scvSymbol' || value?.type !== 'scvError') continue;
+    if (scValToNative(name) !== 'error') continue;
+    return value.error.type === 'sceContract' ? value.error.contractCode : null;
+  }
+  return undefined;
 }
 
 /** Hex hash; `Transaction.hash()` is a Uint8Array with no radix `toString`. */
