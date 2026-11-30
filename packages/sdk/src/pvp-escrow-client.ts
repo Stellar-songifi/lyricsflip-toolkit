@@ -159,8 +159,29 @@ export class PvpEscrowClient {
    * submitted, so a wallet can't smuggle in a different operation.
    */
   assertIsStake(transaction: Transaction, potId: string, player: string): void {
+    this.assertIsPlayerCall(transaction, 'stake', potId, player, (reason) => new InvalidStakeEnvelopeError(reason));
+  }
+
+  /** {@link assertIsStake}, for a `claim_refund(potId, player)` envelope. */
+  assertIsClaimRefund(transaction: Transaction, potId: string, player: string): void {
+    this.assertIsPlayerCall(
+      transaction,
+      'claim_refund',
+      potId,
+      player,
+      (reason) => new InvalidClaimRefundEnvelopeError(reason),
+    );
+  }
+
+  private assertIsPlayerCall(
+    transaction: Transaction,
+    method: 'stake' | 'claim_refund',
+    potId: string,
+    player: string,
+    error: (reason: string) => Error,
+  ): void {
     const reject = (reason: string): never => {
-      throw new InvalidStakeEnvelopeError(reason);
+      throw error(reason);
     };
     const operations = transaction.operations ?? [];
     if (operations.length !== 1) reject('it must contain exactly one operation');
@@ -174,7 +195,7 @@ export class PvpEscrowClient {
     if (Address.fromScAddress(call.contractAddress).toString() !== this.contractId) {
       reject('it calls a different contract');
     }
-    if (call.functionName.toString() !== 'stake') reject('it calls a different function');
+    if (call.functionName.toString() !== method) reject('it calls a different function');
     const expected = [potIdToScVal(potId), addressToScVal(player)].map((a) => a.toXDR('base64'));
     const actual = call.args.map((a: xdr.ScVal) => a.toXDR('base64'));
     if (actual.length !== expected.length || actual.some((a: string, i: number) => a !== expected[i])) {
@@ -420,6 +441,13 @@ export class InvalidStakeEnvelopeError extends Error {
   constructor(reason: string) {
     super(`Transaction is not the stake issued for this wager: ${reason}`);
     this.name = 'InvalidStakeEnvelopeError';
+  }
+}
+
+export class InvalidClaimRefundEnvelopeError extends Error {
+  constructor(reason: string) {
+    super(`Transaction is not the refund claim issued for this wager: ${reason}`);
+    this.name = 'InvalidClaimRefundEnvelopeError';
   }
 }
 

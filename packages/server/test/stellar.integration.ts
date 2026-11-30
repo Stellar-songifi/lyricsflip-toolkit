@@ -1,5 +1,6 @@
 import { Keypair, TransactionBuilder } from '@stellar/stellar-sdk';
 import { randomUUID } from 'crypto';
+import request from 'supertest';
 import {
   ESCROW_GATEWAY,
   PvpSettlementOptions,
@@ -120,6 +121,31 @@ describe('stellar settlement (local network)', () => {
       expect(await tokenBalance(d, bob.key.publicKey())).toBe(START + BigInt(STAKE));
       expect(await tokenBalance(d, alice.key.publicKey())).toBe(START - BigInt(STAKE));
     }, 180_000);
+
+    it('builds a claim_refund the player signs and submits once the deadline passes (#64)', async () => {
+      const { wager, alice } = await stakedWager(h);
+      await expect(h.wagers.buildClaimRefundTransaction(wager.id, alice.id)).rejects.toThrow(/has not passed/);
+      const deadline = (await h.wagers.findById(wager.id)).potDeadlineLedger as number;
+      while ((await latestLedger(d.server)) <= deadline) {
+        await new Promise((r) => setTimeout(r, 2_000));
+      }
+      const server = h.app.getHttpServer();
+
+      const built = await request(server)
+        .post(`/wagers/${wager.id}/claim-refund-transaction`)
+        .set('x-player', alice.id)
+        .expect(200);
+      const { transactionXdr, networkPassphrase } = built.body.transaction;
+      const tx = TransactionBuilder.fromXDR(transactionXdr, networkPassphrase);
+      tx.sign(alice.key);
+      await request(server)
+        .post(`/wagers/${wager.id}/claim-refund`)
+        .set('x-player', alice.id)
+        .send({ signedTransactionXdr: tx.toXDR() })
+        .expect(200);
+
+      expect(await tokenBalance(d, alice.key.publicKey())).toBe(START);
+    }, 600_000);
 
     it('refunds both stakes on a draw', async () => {
       const { wager, alice, bob } = await stakedWager(h);

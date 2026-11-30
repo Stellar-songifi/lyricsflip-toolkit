@@ -35,6 +35,8 @@ export interface PotState {
   playerBStaked: boolean;
   status: PotStatus;
   deadlineLedger: number;
+  /** Who a resolved pot paid, on gateways that can tell (mock; the contract's `get_pot` can't). */
+  winner?: string;
 }
 
 export interface OpenPotParams {
@@ -107,9 +109,35 @@ export interface EscrowGateway {
    */
   submitStakeAuth?(potId: string, player: string, signedAuthEntryXdr: string): Promise<SubmitOutcome>;
 
+  /**
+   * Builds `claim_refund(potId, player)` for the player to sign: their way to
+   * take their own stake back once the pot's deadline has passed. Returns
+   * `null` when no signature is needed (mock mode).
+   */
+  buildClaimRefund(potId: string, player: string): Promise<UnsignedStake | null>;
+
+  /**
+   * Submits `player`'s `claim_refund`. `signedTransactionXdr` is `null` when
+   * {@link buildClaimRefund} returned `null`.
+   */
+  submitClaimRefund(
+    potId: string,
+    player: string,
+    signedTransactionXdr: string | null,
+  ): Promise<SubmitOutcome>;
+
+  /** The latest ledger sequence, which pot deadlines are measured against. */
+  currentLedger(): Promise<number>;
+
   resolve(potId: string, winner: string): Promise<SubmitOutcome>;
 
   refund(potId: string): Promise<SubmitOutcome>;
+
+  /**
+   * What became of a submitted transaction. Absent on gateways whose
+   * submissions land immediately (mock).
+   */
+  lookup?(txHash: string): Promise<SubmitOutcome>;
 
   /** Reads the pot straight from the source of truth; `null` if absent. */
   getPot(potId: string): Promise<PotState | null>;
