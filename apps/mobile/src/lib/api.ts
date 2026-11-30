@@ -34,6 +34,7 @@ export interface GameSession {
   status: 'waiting' | 'active' | 'finished' | 'cancelled';
   playerIds: string[];
   currentRound: number;
+  totalRounds: number;
   scores: Record<string, number>;
   createdAt?: string;
 }

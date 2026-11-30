@@ -169,7 +169,7 @@ export default function Match() {
   const [a, b] = session?.playerIds ?? [];
   return (
     <Screen>
-      <Title>Round {session?.currentRound ?? '–'} / 10</Title>
+      <Title>Round {session?.currentRound ?? '–'} / {session?.totalRounds ?? '–'}</Title>
       <Body muted>
         You {session && user ? (session.scores[user.id] ?? 0) : 0} · Opponent{' '}
         {session && user ? (session.scores[user.id === a ? b : a] ?? 0) : 0}
