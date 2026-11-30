@@ -2,8 +2,10 @@ import {
   BadRequestException,
   Injectable,
   InternalServerErrorException,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { randomInt } from 'crypto';
@@ -57,6 +59,8 @@ export interface AcceptChallengeResult {
 
 @Injectable()
 export class ChallengesService {
+  private readonly logger = new Logger(ChallengesService.name);
+
   constructor(
     @InjectRepository(Challenge)
     private readonly challengesRepository: Repository<Challenge>,
@@ -66,6 +70,20 @@ export class ChallengesService {
     private readonly users: UsersService,
     private readonly notifications: NotificationsService,
   ) {}
+
+  /** Bulk-expire PENDING challenges whose expiresAt has passed. Runs every minute. */
+  @Cron(CronExpression.EVERY_MINUTE)
+  async sweepExpiredChallenges(): Promise<void> {
+    const result = await this.challengesRepository
+      .createQueryBuilder()
+      .update(Challenge)
+      .set({ status: ChallengeStatus.EXPIRED })
+      .where('status = :status AND "expiresAt" < NOW()', { status: ChallengeStatus.PENDING })
+      .execute();
+    if (result.affected && result.affected > 0) {
+      this.logger.log(`Swept ${result.affected} expired challenge(s)`);
+    }
+  }
 
   async create(hostUserId: string, stakeAmount?: string, opponentUsername?: string): Promise<ChallengeSummary> {
     const invited = opponentUsername ? await this.users.findByUsername(opponentUsername) : null;

@@ -93,12 +93,34 @@ export class DailyService {
       .insert()
       .values({ userId, challengeDate: date, lyricId, outcome: best.outcome, points: best.points })
       .orIgnore()
+      .returning(['id'])
       .execute();
-    if (!inserted.identifiers.length || !inserted.identifiers[0]) {
+    if (!inserted.raw.length) {
       throw new BadRequestException("You've already answered this one today");
     }
     await this.users.awardXp(userId, best.points, best.outcome !== GuessOutcome.MISS);
+    const updatedView = await this.view(userId, date);
+    if (updatedView.complete) {
+      await this.updateDailyStreak(userId, date);
+    }
     return { outcome: best.outcome, points: best.points, title: lyric.title, artist: lyric.artist };
+  }
+
+  private async updateDailyStreak(userId: string, date: string): Promise<void> {
+    const user = await this.users.findById(userId);
+    const yesterday = new Date(date + 'T00:00:00Z');
+    yesterday.setUTCDate(yesterday.getUTCDate() - 1);
+    const yesterdayStr = yesterday.toISOString().slice(0, 10);
+
+    let newStreak: number;
+    if (user.lastDailyCompletedDate === yesterdayStr) {
+      newStreak = user.dailyStreak + 1;
+    } else if (user.lastDailyCompletedDate === date) {
+      return;
+    } else {
+      newStreak = 1;
+    }
+    await this.users.updateDailyStreak(userId, newStreak, date);
   }
 
   async leaderboard(date = utcDay(), limit = 20) {

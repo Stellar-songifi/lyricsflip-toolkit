@@ -43,7 +43,7 @@ export class Challenge {
   @Column({ type: 'uuid', nullable: true })
   wagerId: string | null;
 
-  @Column({ type: 'timestamp' })
+  @Column({ type: 'timestamptz' })
   expiresAt: Date;
 
   @CreateDateColumn()

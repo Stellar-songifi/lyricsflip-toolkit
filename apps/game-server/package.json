@@ -26,6 +26,7 @@
   },
   "dependencies": {
     "@lyricsflip-toolkit/server": "0.1.0",
+    "@nestjs/schedule": "^4.0.0",
     "@nestjs/common": "^11.0.1",
     "@nestjs/config": "^4.0.4",
     "@nestjs/core": "^11.0.1",

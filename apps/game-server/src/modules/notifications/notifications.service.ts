@@ -38,11 +38,25 @@ export class NotificationsService {
     return saved;
   }
 
-  findForUser(userId: string): Promise<Notification[]> {
+  findForUser(
+    userId: string,
+    options: { limit?: number; offset?: number; unread?: boolean } = {},
+  ): Promise<Notification[]> {
+    const { limit = 50, offset = 0, unread } = options;
+    const where: Record<string, unknown> = { userId };
+    if (unread === true) {
+      where['read'] = false;
+    }
     return this.notificationsRepository.find({
-      where: { userId },
+      where: where as Parameters<typeof this.notificationsRepository.find>[0]['where'],
       order: { createdAt: 'DESC' },
+      take: Math.min(limit, 100),
+      skip: offset,
     });
+  }
+
+  countUnread(userId: string): Promise<number> {
+    return this.notificationsRepository.count({ where: { userId, read: false } });
   }
 
   /** Marks one of the user's own notifications read. */
