@@ -2,11 +2,14 @@
 
 > This toolkit has **not been audited**. Do not use it with real value until it has been.
 
+To report a vulnerability privately, follow [SECURITY.md](../SECURITY.md). Please do not open a
+public issue for security problems.
+
 ## Assets
 
 - Stakes held in the `pvp-escrow` contract
 - The resolver key (the server's authority to open, settle and refund pots)
-- The admin key (can rotate the resolver and the admin)
+- The admin key (controls the contract's code and settings, including the resolver)
 - The SEP-10 signing key (the server's authority to issue login challenges)
 - Player accounts linked to wallets
 
@@ -23,7 +26,7 @@
 | Scenario | Outcome |
 |---|---|
 | Resolver key stolen | Attacker can pick the wrong winner among the two players of a pot, refund pots early, or open junk pots. Can't pay any other address, and can't take refunds for themselves. Rotate it with `set_resolver`. |
-| Admin key stolen | Attacker can install their own resolver, with the powers above. There is no upgrade function, so the admin can't replace the contract's code or move funds directly. Use a multisig admin. |
+| Admin key stolen | Attacker can install their own resolver, with the powers above, or replace the contract's code with `upgrade` and take every stake it holds. Use a multisig admin. See the [contract threat model](../contracts/pvp-escrow/docs/threat-model.md). |
 | Server disappears while a pot is funded | After the pot's `deadline_ledger`, each player reclaims their own stake with `claim_refund`, no server needed. |
 | Server crashes mid-payout | Its intent (payout to whom, or refund) was committed before submission, and the wager stays in `settling`. The reconciler reads the pot: resolved means `won`, refunded means `refunded`, still staked means retry. The contract refuses a second payout. |
 | A client tries to declare itself the winner | There is no route for it. The server settles from scores it recorded, when its own session-finished event fires. The game server also takes player ids only from the JWT, including on sockets, so a client can't guess or score as someone else. |
@@ -34,7 +37,7 @@
 | A player stakes after the pot times out | Refused by the contract (`DeadlinePassed`). |
 | Resolver pays out after a player reclaimed a stake | Refused by the contract. Once anyone has claimed, `resolve` fails, and the reconciler marks the wager `refunded` or `failed`, never `won`. |
 | Server uses custodial mode on mainnet | Refused at boot (`validateOptions`), and `StellarEscrowGateway` also refuses custodial signing on `public`. |
-| SEP-10 signed challenge replayed | Refused. The challenge hash is inserted into `pvp_sep10_redeemed` with `INSERT ... ON CONFLICT DO NOTHING`; a no-op insert is a replay. This is atomic across every instance sharing the database and survives process restarts. Rows are swept once the challenge time bound lapses. Still treat a signed challenge like a password — one that never reaches a server cannot be redeemed at all. |
+| SEP-10 signed challenge replayed | Refused. The challenge hash is inserted into `pvp_sep10_redeemed` with `INSERT ... ON CONFLICT DO NOTHING`; a no-op insert is a replay. This is atomic across every instance sharing the database and survives process restarts. Rows are swept once the challenge time bound lapses. Still treat a signed challenge like a password â€” one that never reaches a server cannot be redeemed at all. |
 | Wallet switched mid-wager to redirect a payout | Refused. A player can't change wallets while a wager is in flight, and payouts go to the addresses fixed when the pot was opened. |
 | Mobile device lost (LyricsFlip app) | The app's key only ever holds free testnet tokens, and it refuses to sign for any other network. See `docs/wallet-spike.md`. |
 

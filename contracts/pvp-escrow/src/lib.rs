@@ -12,10 +12,13 @@
 //! to whoever deposited it. A compromised resolver key can choose the wrong
 //! one of the two players but can't drain the contract or redirect funds to
 //! an arbitrary address.
+//!
+//! That defence is against the resolver only, not the admin: see
+//! `docs/threat-model.md`.
 
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, symbol_short, token,
-    Address, BytesN, Env,
+    Address, BytesN, Env, Vec,
 };
 
 /// Ledgers per day at ~5 seconds per ledger.
@@ -30,6 +33,16 @@ pub const MAX_TIMEOUT_LEDGERS: u32 = 30 * DAY_IN_LEDGERS;
 pub const TTL_EXTEND_TO: u32 = 45 * DAY_IN_LEDGERS;
 /// Extend whenever remaining lifetime drops below this.
 pub const TTL_THRESHOLD: u32 = TTL_EXTEND_TO - DAY_IN_LEDGERS;
+/// Highest platform fee `set_fee` accepts: 1,000 basis points = 10% of a pot.
+pub const MAX_FEE_BPS: u32 = 1_000;
+/// Basis points in 100%.
+pub const BPS_DENOMINATOR: i128 = 10_000;
+/// Largest stake `open_pot` accepts, so that doubling it into the pot total
+/// can never overflow an `i128`.
+pub const MAX_STAKE_AMOUNT: i128 = i128::MAX / 2;
+/// Most tokens the allowlist can hold. It lives in instance storage, which
+/// every call loads, so it has to stay small.
+pub const MAX_ALLOWED_TOKENS: u32 = 20;
 
 #[contracttype]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -47,6 +60,8 @@ pub struct Pot {
     pub session_id: BytesN<16>,
     pub player_a: Address,
     pub player_b: Address,
+    /// The token both players stake and are paid in, fixed by `open_pot`.
+    pub token: Address,
     pub stake_amount: i128,
     pub player_a_staked: bool,
     pub player_b_staked: bool,
@@ -60,12 +75,18 @@ pub struct Pot {
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Config {
-    /// May rotate the resolver and the admin. Ideally a multisig.
+    /// Controls the contract's settings and code. Ideally a multisig.
     pub admin: Address,
     /// The only address allowed to open, resolve or refund pots.
     pub resolver: Address,
-    /// The stake token: a Soroban token or a classic asset's SAC.
-    pub token: Address,
+    /// Tokens `open_pot` accepts, each a Soroban token or a classic asset's
+    /// SAC.
+    pub tokens: Vec<Address>,
+    /// Platform fee taken from each resolved pot, in basis points. 0 (the
+    /// default) pays the winner the whole pot.
+    pub fee_bps: u32,
+    /// Receives the platform fee; `None` while `fee_bps` is 0.
+    pub fee_recipient: Option<Address>,
 }
 
 #[contracttype]
@@ -73,8 +94,17 @@ pub struct Config {
 pub enum DataKey {
     Admin,
     Resolver,
-    Token,
+    /// The allowlist of stake tokens (`allow_token` / `disallow_token`).
+    Tokens,
     Pot(BytesN<16>),
+    /// Admin candidate set by `propose_admin`, waiting for `accept_admin`.
+    PendingAdmin,
+    /// Platform fee in basis points (`set_fee`). Absent means 0.
+    FeeBps,
+    /// Receives the platform fee (`set_fee`).
+    FeeRecipient,
+    /// Set while the admin has paused new matches (`pause`).
+    Paused,
 }
 
 #[contracterror]
@@ -97,6 +127,17 @@ pub enum Error {
     DeadlinePassed = 14,
     DeadlineNotReached = 15,
     NothingToClaim = 16,
+    // 17 is `Paused` (#73).
+    /// `accept_admin` was called with no proposal pending.
+    NoPendingAdmin = 18,
+    /// `set_fee` above `MAX_FEE_BPS`, or a nonzero fee with no recipient.
+    InvalidFee = 19,
+    /// `open_pot` and `stake` are refused while the admin has paused the contract.
+    Paused = 17,
+    /// `open_pot` named a token that isn't on the allowlist.
+    TokenNotAllowed = 20,
+    /// `allow_token` when the allowlist already holds `MAX_ALLOWED_TOKENS`.
+    TooManyTokens = 21,
 }
 
 /// Published by `open_pot`.
@@ -107,6 +148,7 @@ pub struct PotOpened {
     pub session_id: BytesN<16>,
     pub player_a: Address,
     pub player_b: Address,
+    pub token: Address,
     pub stake_amount: i128,
     pub deadline_ledger: u32,
 }
@@ -124,7 +166,8 @@ pub struct Staked {
     pub stake_amount: i128,
 }
 
-/// Published by `resolve`.
+/// Published by `resolve`. `payout` went to the winner and `fee` to
+/// `fee_recipient`; together they are exactly the pot (`2 × stake_amount`).
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Resolved {
@@ -132,6 +175,24 @@ pub struct Resolved {
     pub session_id: BytesN<16>,
     pub winner: Address,
     pub payout: i128,
+    pub fee: i128,
+    pub fee_recipient: Option<Address>,
+}
+
+/// Published by `propose_admin`. Authority does not move until `accept_admin`.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminProposed {
+    pub current_admin: Address,
+    pub proposed_admin: Address,
+}
+
+/// Published by `set_fee`.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FeeChanged {
+    pub fee_bps: u32,
+    pub fee_recipient: Option<Address>,
 }
 
 /// Published by `refund`.
@@ -158,7 +219,7 @@ pub struct Claimed {
     pub amount: i128,
 }
 
-/// Published by `set_resolver` and `set_admin`.
+/// Published by `set_resolver` and `accept_admin`.
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RoleChanged {
@@ -167,12 +228,47 @@ pub struct RoleChanged {
     pub address: Address,
 }
 
+/// Published by `allow_token`.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TokenAllowed {
+    pub token: Address,
+}
+
+/// Published by `disallow_token`.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TokenDisallowed {
+    pub token: Address,
+}
+
+/// Published by `pause`: no new pots or stakes until `unpause`.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Paused {
+    pub admin: Address,
+}
+
+/// Published by `unpause`.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Unpaused {
+    pub admin: Address,
+}
+
+/// Published by `upgrade` with the hash of the Wasm now running.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Upgraded {
+    pub new_wasm_hash: BytesN<32>,
+}
+
 #[contract]
 pub struct PvpEscrow;
 
 #[contractimpl]
 impl PvpEscrow {
-    /// Sets the admin, resolver and stake token.
+    /// Sets the admin, resolver and first allowed stake token.
     ///
     /// Runs atomically as part of deployment (`stellar contract deploy
     /// --wasm ... -- --admin ... --resolver ... --token ...`), so there is no
@@ -184,7 +280,9 @@ impl PvpEscrow {
 
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::Resolver, &resolver);
-        env.storage().instance().set(&DataKey::Token, &token);
+        env.storage()
+            .instance()
+            .set(&DataKey::Tokens, &Vec::from_array(&env, [token]));
         Self::extend_instance(&env);
     }
 
@@ -200,41 +298,170 @@ impl PvpEscrow {
         Ok(())
     }
 
-    /// Hands the admin role to a new address (for example a multisig).
+    /// First step of an admin hand-over (for example to a multisig): records
+    /// `new_admin` as the candidate. The current admin keeps full authority
+    /// until the candidate calls `accept_admin`, so a mistyped address can't
+    /// lock the real admin out. Proposing again replaces the candidate.
     /// Admin only.
-    pub fn set_admin(env: Env, admin: Address) -> Result<(), Error> {
-        Self::require_admin(&env)?;
-        env.storage().instance().set(&DataKey::Admin, &admin);
-        RoleChanged {
-            role: symbol_short!("admin"),
-            address: admin,
+    pub fn propose_admin(env: Env, new_admin: Address) -> Result<(), Error> {
+        let current_admin = Self::require_admin(&env)?;
+        env.storage()
+            .instance()
+            .set(&DataKey::PendingAdmin, &new_admin);
+        AdminProposed {
+            current_admin,
+            proposed_admin: new_admin,
         }
         .publish(&env);
         Ok(())
     }
 
+    /// Second step: the proposed admin proves control of their address and
+    /// becomes the admin. Requires the candidate's own signature.
+    pub fn accept_admin(env: Env) -> Result<(), Error> {
+        Self::extend_instance(&env);
+        let candidate: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .ok_or(Error::NoPendingAdmin)?;
+        candidate.require_auth();
+        env.storage().instance().set(&DataKey::Admin, &candidate);
+        env.storage().instance().remove(&DataKey::PendingAdmin);
+        RoleChanged {
+            role: symbol_short!("admin"),
+            address: candidate,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// The admin candidate waiting for `accept_admin`, if any.
+    pub fn pending_admin(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::PendingAdmin)
+    }
+
+    /// Sets the platform fee taken from each resolved pot. `fee_bps` is capped
+    /// at `MAX_FEE_BPS` (10%); a nonzero fee needs a recipient. `fee_bps = 0`
+    /// turns the fee off and the winner gets the whole pot. Admin only.
+    pub fn set_fee(env: Env, fee_bps: u32, fee_recipient: Option<Address>) -> Result<(), Error> {
+        Self::require_admin(&env)?;
+        if fee_bps > MAX_FEE_BPS || (fee_bps > 0 && fee_recipient.is_none()) {
+            return Err(Error::InvalidFee);
+        }
+        let storage = env.storage().instance();
+        if fee_bps == 0 {
+            storage.remove(&DataKey::FeeBps);
+            storage.remove(&DataKey::FeeRecipient);
+        } else {
+            storage.set(&DataKey::FeeBps, &fee_bps);
+            storage.set(&DataKey::FeeRecipient, &fee_recipient);
+        }
+        FeeChanged {
+            fee_bps,
+            fee_recipient: if fee_bps == 0 { None } else { fee_recipient },
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Adds `token` to the allowlist, so new pots can be opened in it. Only
+    /// allow tokens you trust: see `docs/threat-model.md`. Allowing a token
+    /// twice changes nothing. Admin only.
+    pub fn allow_token(env: Env, token: Address) -> Result<(), Error> {
+        Self::require_admin(&env)?;
+        let mut tokens = Self::tokens(&env)?;
+        if tokens.contains(&token) {
+            return Ok(());
+        }
+        if tokens.len() >= MAX_ALLOWED_TOKENS {
+            return Err(Error::TooManyTokens);
+        }
+        tokens.push_back(token.clone());
+        env.storage().instance().set(&DataKey::Tokens, &tokens);
+        TokenAllowed { token }.publish(&env);
+        Ok(())
+    }
+
+    /// Removes `token` from the allowlist: `open_pot` refuses it from now on.
+    /// Pots already opened in it keep it, and can still be staked, resolved,
+    /// refunded and reclaimed. Removing a token that isn't listed changes
+    /// nothing. Admin only.
+    pub fn disallow_token(env: Env, token: Address) -> Result<(), Error> {
+        Self::require_admin(&env)?;
+        let mut tokens = Self::tokens(&env)?;
+        let Some(index) = tokens.first_index_of(&token) else {
+            return Ok(());
+        };
+        tokens.remove(index);
+        env.storage().instance().set(&DataKey::Tokens, &tokens);
+        TokenDisallowed { token }.publish(&env);
+        Ok(())
+    }
+
+    /// Stops new matches: `open_pot` and `stake` fail with `Error::Paused`
+    /// until `unpause`. `resolve`, `refund` and `claim_refund` keep working, so
+    /// pots already open can still be settled or returned. Admin only.
+    pub fn pause(env: Env) -> Result<(), Error> {
+        let admin = Self::require_admin(&env)?;
+        env.storage().instance().set(&DataKey::Paused, &true);
+        Paused { admin }.publish(&env);
+        Ok(())
+    }
+
+    /// Lifts `pause`. Admin only.
+    pub fn unpause(env: Env) -> Result<(), Error> {
+        let admin = Self::require_admin(&env)?;
+        env.storage().instance().remove(&DataKey::Paused);
+        Unpaused { admin }.publish(&env);
+        Ok(())
+    }
+
+    /// True while new pots and stakes are refused.
+    pub fn is_paused(env: Env) -> bool {
+        Self::paused(&env)
+    }
+
+    /// Replaces this contract's code with already-uploaded Wasm
+    /// (`stellar contract upload`), keeping its address, storage and balance.
+    /// Admin only. Only storage-compatible changes may ship this way: see
+    /// `docs/upgrade.md`.
+    pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) -> Result<(), Error> {
+        Self::require_admin(&env)?;
+        env.deployer()
+            .update_current_contract_wasm(new_wasm_hash.clone());
+        Upgraded { new_wasm_hash }.publish(&env);
+        Ok(())
+    }
+
     /// Opens a pot for a match. Called by the game server after both players
-    /// have agreed to an equal stake; no funds move yet. After
-    /// `timeout_ledgers` ledgers the pot times out (see `claim_refund`).
+    /// have agreed to an equal stake; no funds move yet. `token` must be on
+    /// the allowlist, and `stake_amount` between 1 and `MAX_STAKE_AMOUNT`.
+    /// After `timeout_ledgers` ledgers the pot times out (see `claim_refund`).
     pub fn open_pot(
         env: Env,
         session_id: BytesN<16>,
         player_a: Address,
         player_b: Address,
+        token: Address,
         stake_amount: i128,
         timeout_ledgers: u32,
     ) -> Result<(), Error> {
         Self::require_resolver(&env)?;
+        Self::require_not_paused(&env)?;
 
         if !(MIN_TIMEOUT_LEDGERS..=MAX_TIMEOUT_LEDGERS).contains(&timeout_ledgers) {
             return Err(Error::InvalidTimeout);
         }
 
-        if stake_amount <= 0 {
+        if stake_amount <= 0 || stake_amount > MAX_STAKE_AMOUNT {
             return Err(Error::InvalidStakeAmount);
         }
         if player_a == player_b {
             return Err(Error::SamePlayer);
+        }
+        if !Self::tokens(&env)?.contains(&token) {
+            return Err(Error::TokenNotAllowed);
         }
         if env
             .storage()
@@ -248,6 +475,7 @@ impl PvpEscrow {
             session_id: session_id.clone(),
             player_a,
             player_b,
+            token,
             stake_amount,
             player_a_staked: false,
             player_b_staked: false,
@@ -258,6 +486,7 @@ impl PvpEscrow {
             session_id: session_id.clone(),
             player_a: pot.player_a.clone(),
             player_b: pot.player_b.clone(),
+            token: pot.token.clone(),
             stake_amount,
             deadline_ledger: pot.deadline_ledger,
         }
@@ -271,6 +500,7 @@ impl PvpEscrow {
     /// players have staked, the pot moves to `Staked`.
     pub fn stake(env: Env, session_id: BytesN<16>, player: Address) -> Result<(), Error> {
         player.require_auth();
+        Self::require_not_paused(&env)?;
 
         let mut pot = Self::load_pot(&env, &session_id)?;
         if pot.status != PotStatus::Open {
@@ -289,7 +519,7 @@ impl PvpEscrow {
             return Err(Error::AlreadyStaked);
         }
 
-        let token_client = Self::token(&env)?;
+        let token_client = token::Client::new(&env, &pot.token);
         token_client.transfer(&player, env.current_contract_address(), &pot.stake_amount);
 
         if is_a {
@@ -328,15 +558,39 @@ impl PvpEscrow {
             return Err(Error::InvalidWinner);
         }
 
-        let token_client = Self::token(&env)?;
-        let pot_total = pot.stake_amount * 2;
-        token_client.transfer(&env.current_contract_address(), &winner, &pot_total);
+        let token_client = token::Client::new(&env, &pot.token);
+        let contract_address = env.current_contract_address();
+        let pot_total = pot
+            .stake_amount
+            .checked_mul(2)
+            .ok_or(Error::InvalidStakeAmount)?;
+        let (fee_bps, fee_recipient) = Self::fee(&env);
+        // Floor division: any remainder goes to the winner, so payout + fee is
+        // exactly pot_total and nothing is left in the contract.
+        let fee = match fee_recipient {
+            Some(_) if fee_bps > 0 => {
+                pot_total
+                    .checked_mul(fee_bps as i128)
+                    .ok_or(Error::InvalidStakeAmount)?
+                    / BPS_DENOMINATOR
+            }
+            _ => 0,
+        };
+        let payout = pot_total - fee;
+        token_client.transfer(&contract_address, &winner, &payout);
+        if fee > 0 {
+            if let Some(recipient) = &fee_recipient {
+                token_client.transfer(&contract_address, recipient, &fee);
+            }
+        }
 
         pot.status = PotStatus::Resolved;
         Resolved {
             session_id: session_id.clone(),
             winner,
-            payout: pot_total,
+            payout,
+            fee,
+            fee_recipient: if fee > 0 { fee_recipient } else { None },
         }
         .publish(&env);
         Self::save_pot(&env, &session_id, &pot);
@@ -353,7 +607,7 @@ impl PvpEscrow {
             return Err(Error::PotNotOpen);
         }
 
-        let token_client = Self::token(&env)?;
+        let token_client = token::Client::new(&env, &pot.token);
         let contract_address = env.current_contract_address();
 
         let mut player_a_amount: i128 = 0;
@@ -408,7 +662,11 @@ impl PvpEscrow {
             return Err(Error::NothingToClaim);
         }
 
-        Self::token(&env)?.transfer(&env.current_contract_address(), &player, &pot.stake_amount);
+        token::Client::new(&env, &pot.token).transfer(
+            &env.current_contract_address(),
+            &player,
+            &pot.stake_amount,
+        );
 
         if is_a {
             pot.player_a_staked = false;
@@ -444,13 +702,16 @@ impl PvpEscrow {
             resolver: storage
                 .get(&DataKey::Resolver)
                 .ok_or(Error::NotInitialized)?,
-            token: storage.get(&DataKey::Token).ok_or(Error::NotInitialized)?,
+            tokens: Self::tokens(&env)?,
+            fee_bps: storage.get(&DataKey::FeeBps).unwrap_or(0),
+            fee_recipient: storage.get(&DataKey::FeeRecipient).unwrap_or(None),
         })
     }
 }
 
 impl PvpEscrow {
-    fn require_admin(env: &Env) -> Result<(), Error> {
+    /// Requires the stored admin's authorisation and returns the admin.
+    fn require_admin(env: &Env) -> Result<Address, Error> {
         Self::extend_instance(env);
         let admin: Address = env
             .storage()
@@ -458,6 +719,20 @@ impl PvpEscrow {
             .get(&DataKey::Admin)
             .ok_or(Error::NotInitialized)?;
         admin.require_auth();
+        Ok(admin)
+    }
+
+    fn paused(env: &Env) -> bool {
+        env.storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
+    }
+
+    fn require_not_paused(env: &Env) -> Result<(), Error> {
+        if Self::paused(env) {
+            return Err(Error::Paused);
+        }
         Ok(())
     }
 
@@ -474,13 +749,21 @@ impl PvpEscrow {
         Ok(())
     }
 
-    fn token(env: &Env) -> Result<token::Client<'_>, Error> {
-        let token_id: Address = env
-            .storage()
+    /// The configured fee, `(0, None)` unless `set_fee` turned it on.
+    fn fee(env: &Env) -> (u32, Option<Address>) {
+        let storage = env.storage().instance();
+        (
+            storage.get(&DataKey::FeeBps).unwrap_or(0),
+            storage.get(&DataKey::FeeRecipient).unwrap_or(None),
+        )
+    }
+
+    /// The stake token allowlist.
+    fn tokens(env: &Env) -> Result<Vec<Address>, Error> {
+        env.storage()
             .instance()
-            .get(&DataKey::Token)
-            .ok_or(Error::NotInitialized)?;
-        Ok(token::Client::new(env, &token_id))
+            .get(&DataKey::Tokens)
+            .ok_or(Error::NotInitialized)
     }
 
     fn load_pot(env: &Env, session_id: &BytesN<16>) -> Result<Pot, Error> {
@@ -512,4 +795,6 @@ impl PvpEscrow {
     }
 }
 
+mod cost;
+mod proptest_model;
 mod test;

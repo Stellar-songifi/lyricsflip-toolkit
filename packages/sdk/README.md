@@ -9,7 +9,7 @@ helpers that keep stakes as stroop strings and never floats. It runs in Node (22
 
 | Export | What it does |
 |---|---|
-| `PvpEscrowClient` | One method per contract call. `openPot`, `resolve` and `refund` sign with the resolver key and submit. `buildStake` and `buildClaimRefund` return a prepared transaction for a player's wallet to sign. |
+| `PvpEscrowClient` | One method per contract call. `openPot` (which takes the pot's stake `token`), `resolve` and `refund` sign with the resolver key and submit. `buildStake` and `buildClaimRefund` return a prepared transaction for a player's wallet to sign. |
 | `PvpEscrowClient#assertIsStake` | Throws unless a signed envelope is exactly `stake(potId, player)` on this contract. Run it on anything a client sends back. |
 | `PvpEscrowClient#getPot` / `getConfig` | Read contract state (free simulations). `getPot` returns `null` for an unknown pot. |
 | `SorobanRpc` | Builds, simulates, submits and polls. Every submission ends as `confirmed`, `pending` (outcome unknown: reconcile, don't retry blindly) or `failed` (definitely changed nothing). |
@@ -102,3 +102,6 @@ import 'react-native-url-polyfill/auto'; // full URL / URLSearchParams: the RPC 
 ```bash
 npm test -w @lyricsflip-toolkit/sdk
 ```
+
+The types and error codes mirror the contract and are checked against it in CI; see
+[the decision on generated bindings](docs/generated-bindings.md).

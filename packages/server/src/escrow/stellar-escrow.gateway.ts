@@ -1,8 +1,14 @@
-import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
-import { Keypair } from '@stellar/stellar-sdk';
+import { BadRequestException, Inject, Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
+import { Keypair, xdr } from '@stellar/stellar-sdk';
 import { DEFAULTS, PVP_SETTLEMENT_OPTIONS, PvpSettlementOptions, StellarSettlementOptions } from '../options';
 import { ResolverKeyProvider } from './resolver-secret';
+import { FeeSponsor } from './fee-sponsor';
+
+/** Ledgers (~5s each) a smart wallet has to sign and return a stake authorisation. */
+const STAKE_AUTH_VALID_LEDGERS = 60;
+import { toUserFacingError } from '../wager/wager.errors';
 import {
+  InvalidStakeAuthError,
   InvalidStakeEnvelopeError,
   PvpEscrowClient,
   PvpEscrowError,
@@ -17,6 +23,7 @@ import {
   PotState,
   SubmitOutcome,
   UnsignedStake,
+  UnsignedStakeAuth,
 } from './escrow.gateway';
 
 /**
@@ -34,11 +41,13 @@ import {
  * network); anything submitted but unconfirmed is `pending`.
  */
 @Injectable()
-export class StellarEscrowGateway implements EscrowGateway {
+export class StellarEscrowGateway implements EscrowGateway, OnApplicationBootstrap {
   readonly mode = 'stellar' as const;
   private readonly logger = new Logger(StellarEscrowGateway.name);
   private readonly config: StellarSettlementOptions;
   private readonly resolverKeys: ResolverKeyProvider;
+  /** Pays players' stake fees when `feeSponsorSecret` is set (#60). */
+  readonly feeSponsor: FeeSponsor | null;
   readonly client: PvpEscrowClient;
 
   constructor(@Inject(PVP_SETTLEMENT_OPTIONS) options: PvpSettlementOptions) {
@@ -61,6 +70,9 @@ export class StellarEscrowGateway implements EscrowGateway {
       httpTimeoutMs: this.config.httpTimeoutMs ?? DEFAULTS.httpTimeoutMs,
     });
     this.client = new PvpEscrowClient(rpc, this.config.escrowContractId);
+    this.feeSponsor = this.config.feeSponsorSecret
+      ? new FeeSponsor(this.config.feeSponsorSecret, this.config.feeSponsorship)
+      : null;
   }
 
   /**
@@ -76,6 +88,56 @@ export class StellarEscrowGateway implements EscrowGateway {
     return (await this.resolverKeys.resolve()).publicKey();
   }
 
+  async onApplicationBootstrap(): Promise<void> {
+    await this.checkContractConfig();
+  }
+
+  /**
+   * Checks the deployed contract against this server's settings (#58): that
+   * `escrowContractId` answers `get_config`, that its resolver is the key we
+   * sign with and that `tokenContractId` is on its token allowlist. Logs the admin so an
+   * operator can confirm it is the expected multisig. Throws (or warns, with
+   * `configCheck: 'warn'`) on a mismatch, so a wrong contract id or a resolver
+   * rotated on-chain but not here fails at boot instead of at the first pot.
+   */
+  async checkContractConfig(): Promise<void> {
+    const mode = this.config.configCheck ?? 'fail';
+    if (mode === 'off') return;
+
+    const problems: string[] = [];
+    try {
+      const onChain = await this.client.getConfig();
+      const resolver = await this.currentResolverAddress();
+      this.logger.log(
+        `Escrow ${this.config.escrowContractId}: admin ${onChain.admin}, resolver ${onChain.resolver}, tokens ${onChain.tokens.join(', ')}`,
+      );
+      if (onChain.resolver !== resolver) {
+        problems.push(
+          `its resolver is ${onChain.resolver}, but this server signs as ${resolver} ` +
+            '(rotate the key here or call set_resolver on-chain)',
+        );
+      }
+      if (!onChain.tokens.includes(this.config.tokenContractId)) {
+        problems.push(
+          `tokenContractId ${this.config.tokenContractId} is not on its token allowlist ` +
+            '(call allow_token on-chain or fix the setting)',
+        );
+      }
+    } catch (err) {
+      problems.push(
+        `get_config failed (${(err as Error).message}); is escrowContractId a pvp-escrow deployment on this network?`,
+      );
+    }
+    if (problems.length === 0) return;
+
+    const message = `Escrow contract ${this.config.escrowContractId} does not match this server: ${problems.join('; ')}`;
+    if (mode === 'warn') {
+      this.logger.warn(`${message} (continuing because stellar.configCheck is "warn")`);
+      return;
+    }
+    throw new Error(`${message}. Set stellar.configCheck to "warn" to boot anyway during a rotation.`);
+  }
+
   async openPot(params: OpenPotParams): Promise<OpenPotOutcome> {
     // Idempotent: a retry after a lost confirmation finds the pot already there.
     const existing = await this.safeGetPot(params.potId);
@@ -83,13 +145,17 @@ export class StellarEscrowGateway implements EscrowGateway {
       const same =
         existing.playerA === params.playerA &&
         existing.playerB === params.playerB &&
+        existing.token === this.config.tokenContractId &&
         existing.stakeAmount === params.stakeAmount;
       return same
         ? { status: 'confirmed', txHash: null, deadlineLedger: existing.deadlineLedger }
         : { status: 'failed', txHash: null, error: 'A different pot already exists under this id' };
     }
     const outcome = await this.attempt('open_pot', async () =>
-      this.client.openPot(await this.resolverKeys.resolve(), params),
+      this.client.openPot(await this.resolverKeys.resolve(), {
+        ...params,
+        token: this.config.tokenContractId,
+      }),
     );
     if (outcome.status !== 'confirmed') return outcome;
     const pot = await this.safeGetPot(params.potId);
@@ -106,7 +172,10 @@ export class StellarEscrowGateway implements EscrowGateway {
       );
       return { transactionXdr: transaction.toXDR(), networkPassphrase: this.config.networkPassphrase };
     } catch (err) {
-      throw new BadRequestException(`Could not build the stake transaction: ${(err as Error).message}`);
+      // The SDK message can echo an RPC URL or raw XDR; keep it server-side only.
+      this.logger.warn(`buildStake failed for pot ${potId}: ${(err as Error).message}`);
+      const mapped = toUserFacingError(err);
+      throw new BadRequestException({ code: mapped.code, message: mapped.message });
     }
   }
 
@@ -131,10 +200,63 @@ export class StellarEscrowGateway implements EscrowGateway {
       transaction = this.client.rpc.fromXdr(signedTransactionXdr);
       this.client.assertIsStake(transaction, potId, player);
     } catch (err) {
-      if (err instanceof InvalidStakeEnvelopeError) throw new BadRequestException(err.message);
-      throw new BadRequestException('Not a valid signed transaction envelope');
+      this.logger.warn(`submitStake rejected the envelope for pot ${potId}: ${(err as Error).message}`);
+      if (err instanceof InvalidStakeEnvelopeError) {
+        const mapped = toUserFacingError(err);
+        throw new BadRequestException({ code: mapped.code, message: mapped.message });
+      }
+      throw new BadRequestException({
+        code: 'INVALID_STAKE_ENVELOPE',
+        message: 'Not a valid signed transaction envelope',
+      });
+    }
+    if (this.feeSponsor) {
+      // The player's envelope was checked above; the fee-bump wraps it
+      // unchanged and only the fee account pays.
+      const { transaction: sponsored, maxFee } = this.client.rpc.sponsorFee(transaction, this.feeSponsor.keypair);
+      this.feeSponsor.reserve(playerId, maxFee);
+      return toOutcome(await this.client.rpc.submit(sponsored));
     }
     return toOutcome(await this.client.rpc.submit(transaction));
+  }
+
+  /**
+   * Relayed stake for a smart wallet (#62): the server's resolver account is
+   * the transaction source and pays the fee; the player only signs the
+   * authorisation entry for `stake(potId, player)`.
+   */
+  async buildStakeAuth(potId: string, player: string): Promise<UnsignedStakeAuth> {
+    try {
+      const relayer = (await this.resolverKeys.resolve()).publicKey();
+      const request = await this.client.buildStakeAuth(potId, player, relayer, STAKE_AUTH_VALID_LEDGERS);
+      return {
+        authEntryXdr: request.authEntryXdr,
+        expirationLedger: request.expirationLedger,
+        networkPassphrase: request.networkPassphrase,
+      };
+    } catch (err) {
+      throw new BadRequestException(`Could not build the stake authorisation: ${(err as Error).message}`);
+    }
+  }
+
+  async submitStakeAuth(potId: string, player: string, signedAuthEntryXdr: string): Promise<SubmitOutcome> {
+    let entry: xdr.SorobanAuthorizationEntry;
+    try {
+      entry = xdr.SorobanAuthorizationEntry.fromXDR(signedAuthEntryXdr, 'base64');
+    } catch {
+      throw new BadRequestException('Not a valid authorisation entry');
+    }
+    try {
+      this.client.assertIsStakeAuth(entry, potId, player);
+    } catch (err) {
+      if (err instanceof InvalidStakeAuthError) throw new BadRequestException(err.message);
+      throw err;
+    }
+    return this.attempt('stake', async () => {
+      const relayer = await this.resolverKeys.resolve();
+      const transaction = await this.client.buildStakeWithAuth(potId, player, entry, relayer.publicKey());
+      return this.client.rpc.signAndSubmit(transaction, [relayer]);
+    });
   }
 
   resolve(potId: string, winner: string): Promise<SubmitOutcome> {
