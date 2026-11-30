@@ -13,6 +13,21 @@ export const NETWORK_PASSPHRASE =
 export const FRIENDBOT_URL = process.env.EXPO_PUBLIC_FRIENDBOT_URL ?? 'https://friendbot.stellar.org';
 
 /**
+ * The deployed `pvp-escrow` contract id. The mobile app reads pots and builds
+ * `claim_refund` straight against this contract + Soroban RPC (issue #118), so
+ * a player can recover a stake even when the game server is unavailable.
+ */
+export const PVP_ESCROW_CONTRACT_ID = process.env.EXPO_PUBLIC_PVP_ESCROW_CONTRACT_ID ?? '';
+
+/**
+ * Soroban RPC endpoint used to read pots and submit `claim_refund` directly
+ * (issue #118). When unset, the app falls back to the RPC URL advertised by the
+ * game server's faucet endpoint — but setting it explicitly lets a player
+ * recover a stake even while the game server is offline.
+ */
+export const SOROBAN_RPC_URL = process.env.EXPO_PUBLIC_SOROBAN_RPC_URL ?? '';
+
+/**
  * The app's wallet is a key on the device (see docs/wallet-spike.md). That is
  * only acceptable for a free testnet token, so every other network is refused.
  */
