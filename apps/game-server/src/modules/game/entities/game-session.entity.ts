@@ -105,6 +105,21 @@ export class GameSession {
   @Column({ default: 20 })
   roundSeconds: number;
 
+  /** Genre filter chosen at creation; `null` means any genre. */
+  @Column({ type: 'varchar', nullable: true, default: null })
+  genre: string | null;
+
+  /** Decade filter chosen at creation (e.g. `2010`); `null` means any decade. */
+  @Column({ type: 'int', nullable: true, default: null })
+  decade: number | null;
+
+  /**
+   * When the current lyric was served, the start of the speed-bonus clock.
+   * `null` once the session finishes.
+   */
+  @Column({ type: 'timestamptz', nullable: true, default: null })
+  currentLyricShownAt: Date | null;
+
   @CreateDateColumn()
   createdAt: Date;
 

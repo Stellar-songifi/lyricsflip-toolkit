@@ -28,6 +28,7 @@ export interface AppConfig {
    * default `true` outside production and `false` in production.
    */
   swaggerEnabled: boolean;
+  /**
    * Express `trust proxy` setting. Behind a load balancer this must be set so
    * rate limiting sees the real client IP. `TRUST_PROXY`, default `false`.
    */
@@ -127,6 +128,9 @@ function validateJwtSecret(secret: string, nodeEnv: string): void {
   }
   // eslint-disable-next-line no-console
   console.warn(`[config] ${detail}`);
+}
+
+/**
  * Parses `TRUST_PROXY` into an Express `trust proxy` value.
  * Accepts `true`/`false`, a hop count (`1`), or a comma-separated list of
  * trusted subnets/addresses (e.g. `loopback,10.0.0.0/8`).
@@ -180,8 +184,6 @@ export default (): AppConfig => {
 
   const hasReplica = Boolean(process.env.DB_REPLICA_HOST);
 
-  const roundsPerSession = env.ROUNDS_PER_SESSION ?? 10;
-  const httpTimeoutMs = env.STELLAR_RPC_HTTP_TIMEOUT_MS ?? 15_000;
   const rawRounds = process.env.ROUNDS_PER_SESSION ?? '10';
   const roundsPerSession = Number(rawRounds);
   if (!Number.isInteger(roundsPerSession) || roundsPerSession < 1) {
@@ -214,7 +216,6 @@ export default (): AppConfig => {
     swaggerEnabled,
     trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
     jwt: {
-      secret: env.JWT_SECRET,
       secret: jwtSecret,
       expiresIn: process.env.JWT_EXPIRES_IN ?? '1d',
     },
@@ -244,10 +245,6 @@ export default (): AppConfig => {
       networkPassphrase:
         process.env.STELLAR_NETWORK_PASSPHRASE ?? 'Test SDF Network ; September 2015',
       escrowContractId:
-        settlementMode === 'stellar' ? (env.STELLAR_ESCROW_CONTRACT_ID as string) : '',
-      tokenContractId:
-        settlementMode === 'stellar' ? (env.STELLAR_TOKEN_CONTRACT_ID as string) : '',
-      resolverSecret: settlementMode === 'stellar' ? (env.STELLAR_RESOLVER_SECRET as string) : '',
         settlementMode === 'stellar' ? required('STELLAR_ESCROW_CONTRACT_ID') : '',
       tokenContractId: settlementMode === 'stellar' ? required('STELLAR_TOKEN_CONTRACT_ID') : '',
       resolverSecretConfig: settlementMode === 'stellar' ? resolverSecretConfigFromEnv() : null,

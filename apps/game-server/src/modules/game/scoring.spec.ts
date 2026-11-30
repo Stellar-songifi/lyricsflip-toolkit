@@ -1,5 +1,5 @@
 import { Difficulty } from '../lyrics/entities/lyric.entity';
-import { classifyGuess, GuessOutcome, scoreGuess } from './scoring';
+import { classifyGuess, GuessOutcome, MAX_SPEED_BONUS, scoreGuess } from './scoring';
 
 describe('classifyGuess', () => {
   it('matches an exact guess, case- and punctuation-insensitive', () => {
@@ -41,5 +41,51 @@ describe('scoreGuess', () => {
     const result = scoreGuess('nonsense', 'Thrift Shop', Difficulty.MEDIUM, 5);
     expect(result.outcome).toBe(GuessOutcome.MISS);
     expect(result.points).toBe(0);
+  });
+});
+
+describe('aliases and featured artists (issue #92)', () => {
+  it('scores a recorded alias the same as the canonical name', () => {
+    const options = { aliases: ['Weeknd'], isArtist: true };
+    expect(scoreGuess('weeknd', 'The Weeknd', Difficulty.EASY, 0, options)).toEqual(
+      scoreGuess('The Weeknd', 'The Weeknd', Difficulty.EASY, 0, options),
+    );
+    expect(classifyGuess('Tupac', '2Pac', { aliases: ['Tupac'] })).toBe(GuessOutcome.CORRECT);
+  });
+
+  it('applies the distance tolerance to aliases', () => {
+    expect(classifyGuess('Tupak', '2Pac', { aliases: ['Tupac'] })).toBe(GuessOutcome.PARTIAL);
+  });
+
+  it.each([
+    'Travis Scott ft. Drake',
+    'Travis Scott feat. Drake',
+    'Travis Scott (featuring Drake)',
+    'Travis Scott ft.Drake',
+  ])('ignores the featured credit in "%s", on either side', (credited) => {
+    expect(classifyGuess(credited, 'Travis Scott', { isArtist: true })).toBe(GuessOutcome.CORRECT);
+    expect(classifyGuess('Travis Scott', credited, { isArtist: true })).toBe(GuessOutcome.CORRECT);
+  });
+
+  it('leaves names that merely contain "ft" alone', () => {
+    expect(classifyGuess('Daft Punk', 'Daft Punk', { isArtist: true })).toBe(GuessOutcome.CORRECT);
+    expect(classifyGuess('Little', 'Little Feat', { isArtist: true })).toBe(GuessOutcome.MISS);
+  });
+});
+
+describe('speed bonus (issue #93)', () => {
+  const score = (elapsedMs: number, guess = 'Thrift Shop') =>
+    scoreGuess(guess, 'Thrift Shop', Difficulty.HARD, 0, {
+      timing: { elapsedMs, windowMs: 20_000 },
+    }).points;
+
+  it('decays from the cap to nothing and never exceeds it', () => {
+    expect(score(-500)).toBe(200 + MAX_SPEED_BONUS);
+    expect(score(10_000)).toBe(200 + MAX_SPEED_BONUS / 2);
+    expect(score(30_000)).toBe(200);
+  });
+
+  it('pays nothing extra for a partial guess', () => {
+    expect(score(0, 'Thrift Shp')).toBe(100);
   });
 });

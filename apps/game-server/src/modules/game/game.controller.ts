@@ -25,7 +25,10 @@ export class GameController {
     if (dto.mode === GameMode.HEAD_TO_HEAD) {
       throw new BadRequestException('Start a head-to-head match with POST /challenges');
     }
-    return this.gameService.createSession(userId, dto.mode);
+    return this.gameService.createSession(userId, dto.mode, {
+      genre: dto.genre,
+      decade: dto.decade,
+    });
   }
 
   @Post('sessions/:id/join')

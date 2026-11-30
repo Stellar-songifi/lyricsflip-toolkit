@@ -66,9 +66,7 @@ function createMockSessionsRepo() {
   };
 }
 
-/** An in-memory stand-in for the TypeORM repository, so this needs no Postgres. */
-function setup(roundsPerSession: number, requestId?: string) {
-function setup(roundsPerSession: number, roundSeconds = 20) {
+function setup(roundsPerSession: number, roundSeconds = 20, requestId?: string) {
   const repo = createMockSessionsRepo();
   const lyrics = {
     getRandom: jest.fn(async () => LYRIC),
@@ -190,12 +188,12 @@ describe('GameService session length', () => {
 
   it('finishes early when the lyric pool runs dry mid-game (issue #37)', async () => {
     const { service, lyrics, events } = setup(10);
-    // Only two lyrics exist, but the session is configured for five rounds.
+    // Only three lyrics exist, but the session is configured for five rounds.
     lyrics.count.mockResolvedValueOnce(5);
     let served = 0;
     lyrics.getRandom.mockImplementation(async () => {
       served += 1;
-      if (served > 2) {
+      if (served > 3) {
         const { NotFoundException } = await import('@nestjs/common');
         throw new NotFoundException('No lyrics available');
       }
@@ -315,7 +313,7 @@ describe('GameService restart persistence (issue #2)', () => {
 
 describe('GameService submitGuess concurrency (issues #27, #28)', () => {
   it('threads the request id into both asynchronous domain events', async () => {
-    const { service, events } = setup(1, 'request-123');
+    const { service, events } = setup(1, 20, 'request-123');
     const session = await service.createSession('host', GameMode.SOLO, { rounds: 1 });
 
     await service.submitGuess(session.id, 'host', 'Thrift Shop');
@@ -333,6 +331,30 @@ describe('GameService submitGuess concurrency (issues #27, #28)', () => {
   it('sums every awarded point exactly once under 20 concurrent guesses', async () => {
     const { service, repo, events } = setup(20);
     const session = await service.createSession('host', GameMode.SOLO, { rounds: 20 });
+
+    const results = await Promise.all(
+      Array.from({ length: 20 }, () => service.submitGuess(session.id, 'host', 'Thrift Shop')),
+    );
+
+    const awardedTotal = results.reduce((sum, result) => sum + result.pointsAwarded, 0);
+    const finishEmissions = events.emit.mock.calls.filter(
+      ([eventName]) => eventName === 'game.session.finished',
+    );
+    expect(finishEmissions).toHaveLength(1);
+    expect(repo.manager.findOne).toHaveBeenCalledWith(
+      expect.anything(),
+      { where: { id: session.id }, lock: { mode: 'pessimistic_write' } },
+    );
+    expect(repo.findOne).toHaveBeenCalledTimes(1);
+    expect(repo.findOne).toHaveBeenCalledWith({ where: { id: session.id } });
+
+    const finalSession = await service.getSession(session.id);
+    expect(finalSession.scores.host).toBe(awardedTotal);
+    expect(finalSession.status).toBe(GameSessionStatus.FINISHED);
+    expect(finishEmissions[0][1].scores).toEqual(finalSession.scores);
+  });
+});
+
 describe('GameService round deadline', () => {
   /**
    * Returns a fake clock. `tick(ms)` advances the virtual time and nothing
@@ -439,22 +461,6 @@ describe('GameService round deadline', () => {
     expect(reloaded.currentRound).toBe(1);
   });
 
-    const awardedTotal = results.reduce((sum, result) => sum + result.pointsAwarded, 0);
-    const finishEmissions = events.emit.mock.calls.filter(
-      ([eventName]) => eventName === 'game.session.finished',
-    );
-    expect(finishEmissions).toHaveLength(1);
-    expect(repo.manager.findOne).toHaveBeenCalledWith(
-      expect.anything(),
-      { where: { id: session.id }, lock: { mode: 'pessimistic_write' } },
-    );
-    expect(repo.findOne).toHaveBeenCalledTimes(1);
-    expect(repo.findOne).toHaveBeenCalledWith({ where: { id: session.id } });
-
-    const finalSession = await service.getSession(session.id);
-    expect(finalSession.scores.host).toBe(awardedTotal);
-    expect(finalSession.status).toBe(GameSessionStatus.FINISHED);
-    expect(finishEmissions[0][1].scores).toEqual(finalSession.scores);
   it('closeExpiredRound advances the round after the deadline passes', async () => {
     const clock = makeClock();
     const { service, events } = setup(3, 20);
@@ -539,5 +545,68 @@ describe('GameService.requireParticipant (issue #29)', () => {
     await expect(service.requireParticipant(session.id, 'intruder')).rejects.toThrow(
       ForbiddenException,
     );
+  });
+});
+
+describe('GameService lyric filters (issue #91)', () => {
+  const filters = { genre: 'pop', decade: undefined };
+
+  it('applies the chosen filters to every card the session serves', async () => {
+    const { service, lyrics } = setup(3);
+
+    const session = await service.createSession('host', GameMode.SOLO, { genre: 'pop' });
+    await service.submitGuess(session.id, 'host', 'wrong');
+    await service.submitGuess(session.id, 'host', 'wrong');
+
+    expect(session.genre).toBe('pop');
+    expect(session.decade).toBeNull();
+    expect(lyrics.count).toHaveBeenCalledWith(filters);
+    expect(lyrics.getRandom.mock.calls).toHaveLength(3);
+    for (const call of lyrics.getRandom.mock.calls as unknown[][]) {
+      expect(call[1]).toEqual(expect.objectContaining({ genre: 'pop' }));
+    }
+  });
+
+  it('says which filters matched nothing', async () => {
+    const { service, lyrics } = setup(3);
+    lyrics.count.mockResolvedValueOnce(0);
+
+    await expect(
+      service.createSession('host', GameMode.SOLO, { genre: 'polka', decade: 1950 }),
+    ).rejects.toThrow('No lyrics match genre "polka" and decade 1950');
+  });
+});
+
+describe('GameService speed bonus (issue #93)', () => {
+  async function pointsAfter(mode: GameMode, elapsedMs: number): Promise<number> {
+    let now = 1_000_000;
+    const { service } = setup(3, 20);
+    service.now = () => now;
+    const session = await service.createSession('host', mode);
+    now += elapsedMs;
+    return (await service.submitGuess(session.id, 'host', 'Thrift Shop')).pointsAwarded;
+  }
+
+  it.each([GameMode.ROOM, GameMode.HEAD_TO_HEAD])('pays a faster answer more in %s', async (mode) => {
+    expect(await pointsAfter(mode, 2_000)).toBeGreaterThan(await pointsAfter(mode, 15_000));
+  });
+
+  it('pays the same however fast the answer is in solo', async () => {
+    expect(await pointsAfter(GameMode.SOLO, 2_000)).toBe(await pointsAfter(GameMode.SOLO, 15_000));
+  });
+
+  it('starts the clock when a staked match is activated', async () => {
+    let now = 1_000_000;
+    const { service } = setup(3, 20);
+    service.now = () => now;
+    const session = await service.createSession('host', GameMode.HEAD_TO_HEAD, {
+      waitForStakes: true,
+    });
+
+    now += 60_000;
+    await service.activate(session.id);
+    const result = await service.submitGuess(session.id, 'host', 'Thrift Shop');
+
+    expect(result.pointsAwarded).toBe(150);
   });
 });

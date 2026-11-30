@@ -56,6 +56,11 @@ export class User {
   @Column({ type: 'enum', enum: UserRole, default: UserRole.PLAYER })
   role: UserRole;
 
+  /** Bumped to revoke every access token issued before it. */
+  @Exclude()
+  @Column({ default: 0 })
+  tokenVersion: number;
+
   @Exclude()
   @Column({ type: 'timestamp', nullable: true })
   walletVerifiedAt: Date | null;
