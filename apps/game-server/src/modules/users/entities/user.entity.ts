@@ -56,6 +56,15 @@ export class User {
   @Column({ type: 'enum', enum: UserRole, default: UserRole.PLAYER })
   role: UserRole;
 
+  @Column({ default: 0 })
+  dailyStreak: number;
+
+  @Column({ default: 0 })
+  longestDailyStreak: number;
+
+  @Column({ type: 'date', nullable: true })
+  lastDailyCompletedDate: string | null;
+
   @Exclude()
   @Column({ type: 'timestamp', nullable: true })
   walletVerifiedAt: Date | null;

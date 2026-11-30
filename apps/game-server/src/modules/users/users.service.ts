@@ -109,6 +109,16 @@ export class UsersService {
       .getRawMany();
   }
 
+  async updateDailyStreak(userId: string, newStreak: number, date: string): Promise<void> {
+    const user = await this.findById(userId);
+    const longestDailyStreak = Math.max(user.longestDailyStreak, newStreak);
+    await this.usersRepository.update(
+      { id: userId },
+      { dailyStreak: newStreak, longestDailyStreak, lastDailyCompletedDate: date },
+    );
+  }
+
+  /** Awards XP/score for a guess and recomputes the player's level. */
   /**
    * Awards XP/score for a guess and recomputes the player's level.
    *
