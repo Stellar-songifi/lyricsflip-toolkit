@@ -66,18 +66,24 @@ function createMockSessionsRepo() {
   };
 }
 
-/** An in-memory stand-in for the TypeORM repository, so this needs no Postgres. */
-function setup(roundsPerSession: number, requestId?: string) {
-function setup(roundsPerSession: number, roundSeconds = 20) {
+function createMockUsers() {
+  return {
+    awardXp: jest.fn(async () => undefined),
+    recordGamePlayed: jest.fn(async () => undefined),
+  };
+}
+
+function setup(roundsPerSession: number, roundSeconds = 20, requestId?: string) {
   const repo = createMockSessionsRepo();
   const lyrics = {
     getRandom: jest.fn(async () => LYRIC),
     findById: jest.fn(async () => LYRIC),
     count: jest.fn(async () => 100),
   };
-  const users = { awardXp: jest.fn(async () => undefined) };
+  const users = createMockUsers();
   const events = { emit: jest.fn() };
   const config = {
+    get: jest.fn((key: string) => (key === 'soloXpCap' ? 1000 : roundsPerSession)),
     get: jest.fn((key: string) => {
       if (key === 'roundsPerSession') return roundsPerSession;
       if (key === 'roundSeconds') return roundSeconds;
@@ -163,7 +169,8 @@ describe('GameService session length', () => {
           status: expect.anything(),
           playerIds: expect.anything(),
         }),
-        order: { createdAt: 'DESC' },
+        order: { createdAt: 'DESC', id: 'DESC' },
+        skip: 0,
         take: 50,
       }),
     );
@@ -207,13 +214,10 @@ describe('GameService session length', () => {
     const first = await service.submitGuess(session.id, 'host', 'wrong');
     expect(first.sessionStatus).toBe(GameSessionStatus.ACTIVE);
 
+    // The second card is the last unseen lyric: finish cleanly instead of throwing.
     const second = await service.submitGuess(session.id, 'host', 'wrong');
-    expect(second.sessionStatus).toBe(GameSessionStatus.ACTIVE);
-
-    // Third round has no unseen lyric left: finish cleanly instead of throwing.
-    const third = await service.submitGuess(session.id, 'host', 'wrong');
-    expect(third.sessionStatus).toBe(GameSessionStatus.FINISHED);
-    expect(third.nextLyric).toBeNull();
+    expect(second.sessionStatus).toBe(GameSessionStatus.FINISHED);
+    expect(second.nextLyric).toBeNull();
 
     expect(events.emit).toHaveBeenCalledWith(
       'game.session.finished',
@@ -232,7 +236,7 @@ describe('GameService restart persistence (issue #2)', () => {
       findById: jest.fn(async () => LYRIC),
       count: jest.fn(async () => 100),
     };
-    const users = { awardXp: jest.fn(async () => undefined) };
+    const users = createMockUsers();
     const events = { emit: jest.fn() };
     const config = {
       get: jest.fn((key: string) => {
@@ -277,7 +281,7 @@ describe('GameService restart persistence (issue #2)', () => {
       findById: jest.fn(async () => LYRIC),
       count: jest.fn(async () => 100),
     };
-    const users = { awardXp: jest.fn(async () => undefined) };
+    const users = createMockUsers();
     const events = { emit: jest.fn() };
     const config = {
       get: jest.fn((key: string) => {
@@ -315,7 +319,7 @@ describe('GameService restart persistence (issue #2)', () => {
 
 describe('GameService submitGuess concurrency (issues #27, #28)', () => {
   it('threads the request id into both asynchronous domain events', async () => {
-    const { service, events } = setup(1, 'request-123');
+    const { service, events } = setup(1, 20, 'request-123');
     const session = await service.createSession('host', GameMode.SOLO, { rounds: 1 });
 
     await service.submitGuess(session.id, 'host', 'Thrift Shop');
@@ -333,6 +337,30 @@ describe('GameService submitGuess concurrency (issues #27, #28)', () => {
   it('sums every awarded point exactly once under 20 concurrent guesses', async () => {
     const { service, repo, events } = setup(20);
     const session = await service.createSession('host', GameMode.SOLO, { rounds: 20 });
+
+    const results = await Promise.all(
+      Array.from({ length: 20 }, () => service.submitGuess(session.id, 'host', 'Thrift Shop')),
+    );
+
+    const awardedTotal = results.reduce((sum, result) => sum + result.pointsAwarded, 0);
+    const finishEmissions = events.emit.mock.calls.filter(
+      ([eventName]) => eventName === 'game.session.finished',
+    );
+    expect(finishEmissions).toHaveLength(1);
+    expect(repo.manager.findOne).toHaveBeenCalledWith(
+      expect.anything(),
+      { where: { id: session.id }, lock: { mode: 'pessimistic_write' } },
+    );
+    expect(repo.findOne).toHaveBeenCalledTimes(1);
+    expect(repo.findOne).toHaveBeenCalledWith({ where: { id: session.id } });
+
+    const finalSession = await service.getSession(session.id);
+    expect(finalSession.scores.host).toBe(awardedTotal);
+    expect(finalSession.status).toBe(GameSessionStatus.FINISHED);
+    expect(finishEmissions[0][1].scores).toEqual(finalSession.scores);
+  });
+});
+
 describe('GameService round deadline', () => {
   /**
    * Returns a fake clock. `tick(ms)` advances the virtual time and nothing
@@ -439,22 +467,6 @@ describe('GameService round deadline', () => {
     expect(reloaded.currentRound).toBe(1);
   });
 
-    const awardedTotal = results.reduce((sum, result) => sum + result.pointsAwarded, 0);
-    const finishEmissions = events.emit.mock.calls.filter(
-      ([eventName]) => eventName === 'game.session.finished',
-    );
-    expect(finishEmissions).toHaveLength(1);
-    expect(repo.manager.findOne).toHaveBeenCalledWith(
-      expect.anything(),
-      { where: { id: session.id }, lock: { mode: 'pessimistic_write' } },
-    );
-    expect(repo.findOne).toHaveBeenCalledTimes(1);
-    expect(repo.findOne).toHaveBeenCalledWith({ where: { id: session.id } });
-
-    const finalSession = await service.getSession(session.id);
-    expect(finalSession.scores.host).toBe(awardedTotal);
-    expect(finalSession.status).toBe(GameSessionStatus.FINISHED);
-    expect(finishEmissions[0][1].scores).toEqual(finalSession.scores);
   it('closeExpiredRound advances the round after the deadline passes', async () => {
     const clock = makeClock();
     const { service, events } = setup(3, 20);
@@ -539,5 +551,110 @@ describe('GameService.requireParticipant (issue #29)', () => {
     await expect(service.requireParticipant(session.id, 'intruder')).rejects.toThrow(
       ForbiddenException,
     );
+  });
+});
+
+describe('GameService gamesPlayed (issue #97)', () => {
+  it('counts a finished session once, not once per guess', async () => {
+    const { service, users } = setup(3);
+    const session = await service.createSession('host', GameMode.SOLO);
+
+    await service.submitGuess(session.id, 'host', 'wrong');
+    await service.submitGuess(session.id, 'host', 'wrong');
+    expect(users.recordGamePlayed).not.toHaveBeenCalled();
+
+    await service.submitGuess(session.id, 'host', 'wrong');
+    await expect(service.submitGuess(session.id, 'host', 'wrong')).rejects.toThrow(/not active/);
+    expect(users.recordGamePlayed).toHaveBeenCalledTimes(1);
+    expect(users.recordGamePlayed).toHaveBeenCalledWith(['host'], expect.anything());
+  });
+
+  it('counts every player once, after the last of them has answered', async () => {
+    const { service, users } = setup(1);
+    const session = await service.createSession('a', GameMode.HEAD_TO_HEAD);
+    await service.joinSession(session.id, 'b');
+
+    const first = await service.submitGuess(session.id, 'a', 'wrong');
+    expect(first.waitingForOpponent).toBe(true);
+    expect(users.recordGamePlayed).not.toHaveBeenCalled();
+
+    await service.submitGuess(session.id, 'b', 'wrong');
+    expect(users.recordGamePlayed).toHaveBeenCalledTimes(1);
+    expect(users.recordGamePlayed).toHaveBeenCalledWith(['a', 'b'], expect.anything());
+  });
+});
+
+describe('GameService match history (issue #96)', () => {
+  it('pages through results and reports the outcome and score for the caller', async () => {
+    const { service, repo } = setup(10);
+    const row = (status: GameSessionStatus, playerIds: string[], scores: object) => ({
+      status,
+      playerIds,
+      scores,
+    });
+    repo.find.mockResolvedValueOnce([
+      row(GameSessionStatus.FINISHED, ['me', 'you'], { me: 20, you: 10 }),
+      row(GameSessionStatus.FINISHED, ['me', 'you'], { me: 5, you: 10 }),
+      row(GameSessionStatus.FINISHED, ['me', 'you'], { me: 10, you: 10 }),
+      row(GameSessionStatus.FINISHED, ['me'], { me: 7 }),
+      row(GameSessionStatus.CANCELLED, ['me'], {}),
+    ] as never);
+
+    const history = await service.historyForUser('me', { page: 3, limit: 5 });
+
+    expect(history.map((h) => [h.result, h.score])).toEqual([
+      ['win', 20],
+      ['loss', 5],
+      ['draw', 10],
+      ['completed', 7],
+      ['cancelled', 0],
+    ]);
+    expect(repo.find).toHaveBeenCalledWith(expect.objectContaining({ skip: 10, take: 5 }));
+describe('GameService solo XP cap (issue #99)', () => {
+  function setupWithCap(soloXpCap: number) {
+    const repo = createMockSessionsRepo();
+    const lyrics = { getRandom: jest.fn(async () => LYRIC), findById: jest.fn(async () => LYRIC) };
+    const users = { awardXp: jest.fn(async () => undefined) };
+    const events = { emit: jest.fn() };
+    const config = {
+      get: jest.fn((key: string) => (key === 'soloXpCap' ? soloXpCap : 10)),
+    };
+    const service = new GameService(
+      repo as never,
+      lyrics as never,
+      users as never,
+      events as never,
+      config as never,
+    );
+    return { service, users };
+  }
+
+  it('caps XP from solo play and flags when the cap is hit', async () => {
+    const { service, users } = setupWithCap(5);
+    const session = await service.createSession('host', GameMode.SOLO, { rounds: 4 });
+
+    const first = await service.submitGuess(session.id, 'host', 'Thrift Shop');
+    expect(first.pointsAwarded).toBe(100);
+    expect(first.xpAwarded).toBe(5);
+    expect(first.capHit).toBe(true);
+
+    const second = await service.submitGuess(session.id, 'host', 'Thrift Shop');
+    expect(second.xpAwarded).toBe(0);
+    expect(second.capHit).toBe(true);
+
+    // XP credited is the capped amount, not the full points.
+    expect(users.awardXp).toHaveBeenNthCalledWith(1, 'host', 5, true);
+    expect(users.awardXp).toHaveBeenNthCalledWith(2, 'host', 0, true);
+  });
+
+  it('does not cap head-to-head play', async () => {
+    const { service } = setupWithCap(5);
+    const session = await service.createSession('host', GameMode.HEAD_TO_HEAD);
+    await service.joinSession(session.id, 'guest');
+
+    const result = await service.submitGuess(session.id, 'host', 'Thrift Shop');
+    expect(result.pointsAwarded).toBe(100);
+    expect(result.xpAwarded).toBe(100);
+    expect(result.capHit).toBe(false);
   });
 });

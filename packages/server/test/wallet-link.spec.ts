@@ -1,6 +1,7 @@
 import { ConflictException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { WalletLinkService } from '../src/wallet/wallet-link.service';
+import { failWalletLinkWrites } from './harness';
 
 /**
  * Tests for issue #56: `WalletLinkService.link` is racy and can leave a player
@@ -82,23 +83,12 @@ describe('WalletLinkService.link (issue #56)', () => {
     expect(before).toHaveLength(1);
     expect(before[0].address).toBe(addrA);
 
-    // Force the upsert to fail by making the transaction manager's query
-    // reject for the INSERT ... ON CONFLICT statement.
-    const manager = h.dataSource.manager;
-    const originalQuery = manager.query.bind(manager);
-    const querySpy = jest
-      .spyOn(manager, 'query')
-      .mockImplementation(async (query: string, parameters?: unknown[]) => {
-        if (typeof query === 'string' && /INSERT\s+INTO\s+"?pvp_wallet_links"?/i.test(query)) {
-          throw new Error('forced insert failure');
-        }
-        return originalQuery(query, parameters);
-      });
-
+    // Force the write itself to fail, inside the database.
+    const restore = await failWalletLinkWrites(h as never);
     try {
       await expect(h.links.link(playerId, addrB)).rejects.toBeDefined();
     } finally {
-      querySpy.mockRestore();
+      await restore();
     }
 
     const after = await getLinkRows(playerId);

@@ -72,6 +72,15 @@ export class ScriptedGateway implements EscrowGateway {
   submitStake(potId: string, player: string) {
     return this.run('submitStake', () => this.inner.submitStake(potId, player));
   }
+  buildClaimRefund() {
+    return this.inner.buildClaimRefund();
+  }
+  submitClaimRefund(potId: string, player: string) {
+    return this.inner.submitClaimRefund(potId, player);
+  }
+  currentLedger() {
+    return this.inner.currentLedger();
+  }
   resolve(potId: string, winner: string) {
     return this.run('resolve', () => this.inner.resolve(potId, winner));
   }

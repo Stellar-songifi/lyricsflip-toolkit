@@ -12,4 +12,9 @@ export class ChallengesController {
   async findOne(@Param('code') code: string) {
     return this.challengesService.findByCode(code);
   }
+
+  @Post(':code/cancel')
+  cancel(@Param('code') code: string, @CurrentUserId() userId: string) {
+    return this.challengesService.cancel(code, userId);
+  }
 }

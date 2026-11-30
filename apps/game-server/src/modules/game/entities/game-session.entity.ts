@@ -2,6 +2,7 @@ import {
   Column,
   CreateDateColumn,
   Entity,
+  Index,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
@@ -45,6 +46,9 @@ export class GameSession {
   @Column({ type: 'enum', enum: GameSessionStatus, default: GameSessionStatus.WAITING })
   status: GameSessionStatus;
 
+  // GIN index, created by migration: TypeORM can't declare the index type, so
+  // it is told to leave this one alone.
+  @Index('IDX_game_sessions_playerIds', { synchronize: false })
   @Column({ type: 'uuid', array: true, default: () => "'{}'" })
   playerIds: string[];
 

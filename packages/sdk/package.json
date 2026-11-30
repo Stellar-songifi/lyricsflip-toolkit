@@ -2,8 +2,20 @@
   "name": "@lyricsflip-toolkit/sdk",
   "version": "0.1.0",
   "description": "TypeScript client for the pvp-escrow Soroban contract, with stroop-safe amount helpers. Runs in Node and React Native.",
-  "private": true,
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Stellar-songifi/lyricsflip-toolkit.git",
+    "directory": "packages/sdk"
+  },
+  "homepage": "https://github.com/Stellar-songifi/lyricsflip-toolkit/tree/main/packages/sdk#readme",
+  "bugs": {
+    "url": "https://github.com/Stellar-songifi/lyricsflip-toolkit/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "react-native": "dist/index.js",
@@ -15,7 +27,8 @@
     "build": "tsc -p tsconfig.build.json",
     "test": "jest",
     "lint": "tsc -p tsconfig.json --noEmit",
-    "pretest": "npm run build"
+    "pretest": "npm run build",
+    "prepack": "npm run build"
   },
   "engines": {
     "node": ">=22.12"

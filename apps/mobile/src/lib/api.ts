@@ -34,6 +34,7 @@ export interface GameSession {
   status: 'waiting' | 'active' | 'finished' | 'cancelled';
   playerIds: string[];
   currentRound: number;
+  totalRounds: number;
   scores: Record<string, number>;
   createdAt?: string;
 }
@@ -240,7 +241,11 @@ export function createApi(
         ),
     },
     wagers: {
-      list: () => request<Wager[]>('GET', '/wagers'),
+      /** The wager for one match, or `null`. */
+      forMatch: async (matchId: string) => {
+        const page = await request<{ items: Wager[] }>('GET', `/wagers?matchId=${encodeURIComponent(matchId)}`);
+        return page.items[0] ?? null;
+      },
       get: (id: string) => request<Wager>('GET', `/wagers/${id}`),
       stakeTransaction: (id: string) =>
         request<Schemas['StakeTransactionResponseDto']>(
