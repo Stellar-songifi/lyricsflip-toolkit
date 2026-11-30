@@ -6,7 +6,7 @@ import { DailyAttempt } from './entities/daily-attempt.entity';
 import { Lyric } from '../lyrics/entities/lyric.entity';
 import { LyricsService } from '../lyrics/lyrics.service';
 import { UsersService } from '../users/users.service';
-import { GuessOutcome, scoreGuess } from '../game/scoring';
+import { GuessOutcome, scoreLyricGuess } from '../game/scoring';
 import { pickDeterministic, utcDay } from './daily-seed';
 
 export const DAILY_LYRIC_COUNT = 5;
@@ -101,9 +101,8 @@ export class DailyService {
       throw new BadRequestException("That lyric isn't in today's challenge");
     }
     const lyric = await this.lyrics.findById(lyricId);
-    const byTitle = scoreGuess(guessText, lyric.title, lyric.difficulty, 0);
-    const byArtist = scoreGuess(guessText, lyric.artist, lyric.difficulty, 0);
-    const best = byArtist.points > byTitle.points ? byArtist : byTitle;
+    // No timing: the daily challenge never pays a speed bonus.
+    const best = scoreLyricGuess(guessText, lyric, 0);
 
     const inserted = await this.attempts
       .createQueryBuilder()

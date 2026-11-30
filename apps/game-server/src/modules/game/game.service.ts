@@ -11,6 +11,9 @@ import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { EntityManager, In, Raw, Repository } from 'typeorm';
+import { GameSession, GameSessionStatus, GameMode } from './entities/game-session.entity';
+import { describeFilters, LyricsService } from '../lyrics/lyrics.service';
+import { Lyric } from '../lyrics/entities/lyric.entity';
 import {
   DEFAULT_ROOM_MAX_PLAYERS,
   GameMode,
@@ -24,7 +27,7 @@ import { GameSession, GameSessionStatus, GameMode } from './entities/game-sessio
 import { LyricsService } from '../lyrics/lyrics.service';
 import type { Lyric } from '../lyrics/entities/lyric.entity';
 import { UsersService } from '../users/users.service';
-import { GuessOutcome, scoreGuess } from './scoring';
+import { GuessOutcome, scoreLyricGuess, SPEED_BONUS_ENABLED } from './scoring';
 import type { AppConfig } from '../../config/configuration';
 import { RequestContext } from '../../config/request-context';
 
@@ -100,6 +103,10 @@ export interface CreateSessionOptions {
    * test modes or time-attack variants.
    */
   roundSeconds?: number;
+  /** Only serve lyrics of this genre (case-insensitive). */
+  genre?: string;
+  /** Only serve lyrics from this decade. */
+  decade?: number;
   /** Seats in a room, host included. Rooms only; defaults to {@link DEFAULT_ROOM_MAX_PLAYERS}. */
   maxPlayers?: number;
 }
@@ -192,13 +199,21 @@ export class GameService {
     const roundSeconds: number =
       options.roundSeconds ?? this.configService.get('roundSeconds', { infer: true });
 
-    const available = await this.lyricsService.count();
+    const filters = { genre: options.genre, decade: options.decade };
+    const described = describeFilters(filters);
+    const available = await this.lyricsService.count(filters);
+    if (available === 0 && described) {
+      throw new BadRequestException(`No lyrics match ${described}; try different filters`);
+    }
     if (available < totalRounds) {
+      const matching = described ? ` matching ${described}` : '';
       throw new BadRequestException(
-        `Not enough lyrics for a ${totalRounds}-round session (only ${available} available)`,
+        `Not enough lyrics${matching} for a ${totalRounds}-round session (only ${available} available)`,
       );
     }
 
+    const lyric = await this.lyricsService.getRandom([], filters);
+    const shownAt = new Date(this.now());
     const lyric = await this.lyricsService.getRandom();
 
     const session = this.sessionsRepository.create({
@@ -211,6 +226,10 @@ export class GameService {
       currentRound: 1,
       totalRounds,
       roundSeconds,
+      roundStartedAt: shownAt,
+      currentLyricShownAt: shownAt,
+      genre: options.genre ?? null,
+      decade: options.decade ?? null,
       // A room's first deadline starts when the host starts the game.
       roundStartedAt: isRoom ? null : new Date(this.now()),
       scores: { [hostUserId]: 0 },
@@ -306,11 +325,15 @@ export class GameService {
     );
   }
 
-  /** Makes a waiting session playable. No-op if it's already active. */
+  /**
+   * Makes a waiting session playable. No-op if it's already active. The first
+   * card is only now being served, so the round and speed-bonus clocks restart.
+   */
   async activate(sessionId: string): Promise<GameSession> {
+    const shownAt = new Date(this.now());
     await this.sessionsRepository.update(
       { id: sessionId, status: GameSessionStatus.WAITING },
-      { status: GameSessionStatus.ACTIVE },
+      { status: GameSessionStatus.ACTIVE, roundStartedAt: shownAt, currentLyricShownAt: shownAt },
     );
     return this.getSession(sessionId);
   }
@@ -401,7 +424,10 @@ export class GameService {
       if (session.status !== GameSessionStatus.ACTIVE) return null;
       if (!session.roundStartedAt || this.now() < deadlineOf(session)) return null;
       if (!session.roundStartedAt) return null;
+      if (this.now() < deadlineOf(session)) return null;
 
+      const nextLyric = await this.advanceRound(manager, session);
+      return { session, nextLyric };
       const deadlineMs =
         new Date(session.roundStartedAt).getTime() + session.roundSeconds * 1000;
       if (this.now() < deadlineMs) return null;
@@ -429,6 +455,14 @@ export class GameService {
 
     if (!locked) return false;
 
+    const { session, nextLyric } = locked;
+
+    if (nextLyric) {
+      this.eventEmitter.emit('round.advanced', { sessionId, lyric: nextLyric });
+    } else {
+      this.emitFinished(session);
+    }
+
     const { session, justFinished, nextLyric } = locked;
     if (justFinished) this.emitFinished(session);
     if (nextLyric) this.eventEmitter.emit('round.advanced', { sessionId, lyric: nextLyric });
@@ -445,6 +479,7 @@ export class GameService {
    * A guess submitted after the round deadline scores 0 and is treated as a
    * miss for streak purposes, but it still advances the round so the session
    * never stalls.
+   *
    * In head-to-head and room sessions every player answers the same card:
    * the round only advances once all players have answered (issue #26). A
    * player who has already answered the current round is rejected with
@@ -471,6 +506,8 @@ export class GameService {
         throw new BadRequestException('Already answered');
       }
 
+      const now = this.now();
+      const isExpired = now > deadlineOf(session);
       const lyric = await this.lyricsService.findById(session.currentLyricId);
       const streak = session.currentStreak[userId] ?? 0;
 
@@ -478,6 +515,14 @@ export class GameService {
       let outcome = GuessOutcome.MISS;
       let points = 0;
       if (!isExpired) {
+        const timing =
+          SPEED_BONUS_ENABLED[session.mode] && session.currentLyricShownAt
+            ? {
+                elapsedMs: now - new Date(session.currentLyricShownAt).getTime(),
+                windowMs: session.roundSeconds * 1000,
+              }
+            : undefined;
+        ({ outcome, points } = scoreLyricGuess(guessText, lyric, streak, timing));
         // A guess can name either the title or the artist — score against both
         // and keep whichever classifies better.
         const byTitle = scoreGuess(guessText, lyric.title, lyric.difficulty, streak);
@@ -492,6 +537,7 @@ export class GameService {
       }
       session.scores[userId] = (session.scores[userId] ?? 0) + points;
 
+      session.scores[userId] = (session.scores[userId] ?? 0) + points;
       answersThisRound[userId] = { outcome, points };
       roundAnswers[roundKey] = answersThisRound;
       session.roundAnswers = roundAnswers;
@@ -513,15 +559,17 @@ export class GameService {
 
       session.scores[userId] = alreadyAwarded + finalPoints;
 
-      // Record this player's answer for the current round. The round only
-      // advances once every player in the session has answered.
-      answersThisRound[userId] = { outcome: finalOutcome, points: finalPoints };
+      // Record this player's answer for the current round.
+      answersThisRound[userId] = { outcome, points };
       roundAnswers[roundKey] = answersThisRound;
       session.roundAnswers = roundAnswers;
 
-      const allAnswered = session.playerIds.every((id) => Boolean(answersThisRound[id]));
+      const roundClosed =
+        isExpired || session.playerIds.every((id) => Boolean(answersThisRound[id]));
 
       let nextLyric: PublicLyric | null = null;
+      if (roundClosed) {
+        nextLyric = await this.advanceRound(manager, session);
       let justFinished = false;
       // While other players still owe an answer for this card, the round
       // stays where it is and this player waits.
@@ -567,6 +615,12 @@ export class GameService {
         await manager.save(GameSession, session);
       }
 
+      return { session, outcome, points, nextLyric, waitingForOpponent: !roundClosed };
+    });
+
+    const { session, outcome, points, nextLyric, waitingForOpponent } = locked;
+
+    await this.usersService.awardXp(userId, points, outcome !== GuessOutcome.MISS);
       return { session, outcome, points, waitingForOpponent: !roundOver, ...advance };
     });
 
@@ -600,7 +654,7 @@ export class GameService {
       await this.usersService.awardXp(userId, finalPoints, true);
     }
 
-    if (justFinished) {
+    if (session.status === GameSessionStatus.FINISHED) {
       // Reload after commit so settlement uses the canonical finished scores.
       this.emitFinished(await this.getSession(sessionId));
       const finishedSession = await this.getSession(sessionId);
@@ -640,6 +694,69 @@ export class GameService {
     };
   }
 
+  /**
+   * Deals the next card, or finishes the session when the last round is over or
+   * the (possibly filtered) pool has no unseen lyric left (issue #37). Mutates
+   * and persists `session`; call it only while holding the row lock. Returns
+   * `null` when the session finished.
+   */
+  private async advanceRound(
+    manager: EntityManager,
+    session: GameSession,
+  ): Promise<PublicLyric | null> {
+    const next =
+      session.currentRound >= session.totalRounds ? null : await this.nextLyricFor(session);
+
+    if (!next) {
+      const finished = {
+        status: GameSessionStatus.FINISHED,
+        currentLyricId: null,
+        roundStartedAt: null,
+        currentLyricShownAt: null,
+        scores: session.scores,
+        currentStreak: session.currentStreak,
+        roundAnswers: session.roundAnswers,
+      };
+      // A conditional update, not an unconditional save(): the finish event
+      // (and the settlement it triggers) must fire from the transition that
+      // actually closed the session (issue #28).
+      const result = await manager.update(
+        GameSession,
+        { id: session.id, status: GameSessionStatus.ACTIVE },
+        finished,
+      );
+      if (!result.affected) {
+        throw new ConflictException('Session was already finished');
+      }
+      Object.assign(session, finished);
+      return null;
+    }
+
+    const shownAt = new Date(this.now());
+    session.seenLyricIds = [...session.seenLyricIds, next.id];
+    session.currentLyricId = next.id;
+    session.currentRound += 1;
+    session.roundStartedAt = shownAt;
+    session.currentLyricShownAt = shownAt;
+    await manager.save(GameSession, session);
+    return toPublicLyric(next, session);
+  }
+
+  /** An unseen lyric matching the session's filters, or `null` if none is left. */
+  private async nextLyricFor(session: GameSession): Promise<Lyric | null> {
+    try {
+      return await this.lyricsService.getRandom(session.seenLyricIds, {
+        genre: session.genre,
+        decade: session.decade,
+      });
+    } catch (err) {
+      if (err instanceof NotFoundException) return null;
+      throw err;
+    }
+  }
+
+  private emitFinished(session: GameSession): void {
+    const finished: SessionFinishedEvent = {
   private async lockSession(manager: EntityManager, sessionId: string): Promise<GameSession> {
     const session = await manager.findOne(GameSession, {
       where: { id: sessionId },
@@ -730,6 +847,15 @@ export class GameService {
       playerIds: [...session.playerIds],
       scores: { ...session.scores },
     };
+    this.eventEmitter.emit('game.session.finished', finished);
+  }
+}
+
+/** When the current round closes, as a Unix timestamp in ms. */
+function deadlineOf(session: { roundStartedAt: Date | null; roundSeconds: number }): number {
+  return session.roundStartedAt
+    ? new Date(session.roundStartedAt).getTime() + session.roundSeconds * 1000
+    : Infinity;
     this.eventEmitter.emit('game.session.finished', event);
   }
 

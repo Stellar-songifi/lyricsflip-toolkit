@@ -35,6 +35,25 @@ export class GameSessionResponseDto {
   totalRounds: number;
 
   @ApiProperty({
+    type: String,
+    nullable: true,
+    description: 'Genre filter this session plays with; null means any genre.',
+    example: 'pop',
+  })
+  genre: string | null;
+
+  @ApiProperty({
+    type: Number,
+    nullable: true,
+    description: 'Decade filter this session plays with; null means any decade.',
+    example: 2010,
+  })
+  decade: number | null;
+
+  @ApiProperty({ type: String, format: 'date-time', nullable: true })
+  currentLyricShownAt: Date | null;
+
+  @ApiProperty({
     type: Object,
     additionalProperties: { type: 'number' },
     description: 'Points per player id.',

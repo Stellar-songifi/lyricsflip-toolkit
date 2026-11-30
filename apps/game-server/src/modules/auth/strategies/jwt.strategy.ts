@@ -1,9 +1,9 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { AppConfig } from '../../../config/configuration';
-import { PrismaService } from '../../../prisma/prisma.service';
+import { UsersService } from '../../users/users.service';
 
 export interface JwtPayload {
   sub: string;
@@ -16,7 +16,7 @@ export interface JwtPayload {
 export class JwtStrategy extends PassportStrategy(Strategy) {
   constructor(
     configService: ConfigService<AppConfig, true>,
-    private readonly prisma: PrismaService,
+    private readonly usersService: UsersService,
   ) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
@@ -26,14 +26,12 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   async validate(payload: JwtPayload) {
-    const user = await this.prisma.user.findUnique({
-      where: { id: payload.sub },
-      select: { id: true, walletAddress: true, tokenVersion: true },
+    const user = await this.usersService.findById(payload.sub).catch((err: unknown) => {
+      if (err instanceof NotFoundException) {
+        throw new UnauthorizedException('User no longer exists');
+      }
+      throw err;
     });
-
-    if (!user) {
-      throw new UnauthorizedException('User no longer exists');
-    }
 
     // Reject tokens issued before the user's sessions were revoked.
     if ((payload.tokenVersion ?? 0) !== user.tokenVersion) {
@@ -43,6 +41,8 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     return {
       userId: user.id,
       walletAddress: user.walletAddress,
+      // Read from the database, not the token, so a demotion applies at once.
+      role: user.role,
       tokenVersion: user.tokenVersion,
       exp: payload.exp,
     };

@@ -554,6 +554,66 @@ describe('GameService.requireParticipant (issue #29)', () => {
   });
 });
 
+describe('GameService lyric filters (issue #91)', () => {
+  const filters = { genre: 'pop', decade: undefined };
+
+  it('applies the chosen filters to every card the session serves', async () => {
+    const { service, lyrics } = setup(3);
+
+    const session = await service.createSession('host', GameMode.SOLO, { genre: 'pop' });
+    await service.submitGuess(session.id, 'host', 'wrong');
+    await service.submitGuess(session.id, 'host', 'wrong');
+
+    expect(session.genre).toBe('pop');
+    expect(session.decade).toBeNull();
+    expect(lyrics.count).toHaveBeenCalledWith(filters);
+    expect(lyrics.getRandom.mock.calls).toHaveLength(3);
+    for (const call of lyrics.getRandom.mock.calls as unknown[][]) {
+      expect(call[1]).toEqual(expect.objectContaining({ genre: 'pop' }));
+    }
+  });
+
+  it('says which filters matched nothing', async () => {
+    const { service, lyrics } = setup(3);
+    lyrics.count.mockResolvedValueOnce(0);
+
+    await expect(
+      service.createSession('host', GameMode.SOLO, { genre: 'polka', decade: 1950 }),
+    ).rejects.toThrow('No lyrics match genre "polka" and decade 1950');
+  });
+});
+
+describe('GameService speed bonus (issue #93)', () => {
+  async function pointsAfter(mode: GameMode, elapsedMs: number): Promise<number> {
+    let now = 1_000_000;
+    const { service } = setup(3, 20);
+    service.now = () => now;
+    const session = await service.createSession('host', mode);
+    now += elapsedMs;
+    return (await service.submitGuess(session.id, 'host', 'Thrift Shop')).pointsAwarded;
+  }
+
+  it.each([GameMode.ROOM, GameMode.HEAD_TO_HEAD])('pays a faster answer more in %s', async (mode) => {
+    expect(await pointsAfter(mode, 2_000)).toBeGreaterThan(await pointsAfter(mode, 15_000));
+  });
+
+  it('pays the same however fast the answer is in solo', async () => {
+    expect(await pointsAfter(GameMode.SOLO, 2_000)).toBe(await pointsAfter(GameMode.SOLO, 15_000));
+  });
+
+  it('starts the clock when a staked match is activated', async () => {
+    let now = 1_000_000;
+    const { service } = setup(3, 20);
+    service.now = () => now;
+    const session = await service.createSession('host', GameMode.HEAD_TO_HEAD, {
+      waitForStakes: true,
+    });
+
+    now += 60_000;
+    await service.activate(session.id);
+    const result = await service.submitGuess(session.id, 'host', 'Thrift Shop');
+
+    expect(result.pointsAwarded).toBe(150);
 describe('GameService room lobby (#89)', () => {
   it('waits in the lobby, with no card shown, until the host starts it', async () => {
     const { service } = setup(5);

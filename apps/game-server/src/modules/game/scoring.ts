@@ -1,4 +1,5 @@
 import { Difficulty } from '../lyrics/entities/lyric.entity';
+import { GameMode } from './entities/game-session.entity';
 
 export enum GuessOutcome {
   CORRECT = 'correct',
@@ -19,6 +20,19 @@ export const DIFFICULTY_MULTIPLIER: Record<Difficulty, number> = {
   [Difficulty.MEDIUM]: 1.5,
   [Difficulty.HARD]: 2,
 };
+
+/** The most a fast correct answer can add; decays linearly to 0 over the round. */
+export const MAX_SPEED_BONUS = 50;
+
+/** Which modes reward speed. The daily challenge never does. */
+export const SPEED_BONUS_ENABLED: Record<GameMode, boolean> = {
+  [GameMode.SOLO]: false,
+  [GameMode.ROOM]: true,
+  [GameMode.HEAD_TO_HEAD]: true,
+};
+
+/** A featured-artist credit and everything after it: "ft. X", "(feat. X)", "featuring X". */
+const FEATURED_SUFFIX = /(?:\s+|\s*[([]\s*)(?:ft|feat|featuring)(?:\.\s*|\s+).*$/i;
 
 /** A near-miss threshold: distance <= 20% of the target's length counts as partial. */
 const PARTIAL_MATCH_RATIO = 0.2;
@@ -52,24 +66,57 @@ function levenshtein(a: string, b: string): number {
   return dp[rows - 1][cols - 1];
 }
 
-export function classifyGuess(guess: string, target: string): GuessOutcome {
-  const normalizedGuess = normalize(guess);
-  const normalizedTarget = normalize(target);
+function isNearMiss(guess: string, target: string): boolean {
+  const allowedDistance = Math.ceil(target.length * PARTIAL_MATCH_RATIO);
+  return levenshtein(guess, target) <= allowedDistance;
+}
+
+export interface MatchOptions {
+  /** Alternate names that count the same as the target. */
+  aliases?: string[];
+  /** Ignore featured-artist credits on both sides of the comparison. */
+  isArtist?: boolean;
+}
+
+export function classifyGuess(
+  guess: string,
+  target: string,
+  { aliases = [], isArtist = false }: MatchOptions = {},
+): GuessOutcome {
+  const clean = (value: string) =>
+    normalize(isArtist ? value.replace(FEATURED_SUFFIX, '') : value);
+  const normalizedGuess = clean(guess);
 
   if (!normalizedGuess) {
     return GuessOutcome.MISS;
   }
-  if (normalizedGuess === normalizedTarget) {
+
+  // Aliases first, then the canonical name. An exact hit on any of them wins
+  // over a near miss on another.
+  const candidates = [...aliases, target].map(clean).filter(Boolean);
+  if (candidates.includes(normalizedGuess)) {
     return GuessOutcome.CORRECT;
   }
-
-  const distance = levenshtein(normalizedGuess, normalizedTarget);
-  const allowedDistance = Math.ceil(normalizedTarget.length * PARTIAL_MATCH_RATIO);
-
-  if (distance <= allowedDistance) {
+  if (candidates.some((candidate) => isNearMiss(normalizedGuess, candidate))) {
     return GuessOutcome.PARTIAL;
   }
   return GuessOutcome.MISS;
+}
+
+/** How long the answer took, against the window the bonus decays over. */
+export interface AnswerTiming {
+  elapsedMs: number;
+  windowMs: number;
+}
+
+export function speedBonus({ elapsedMs, windowMs }: AnswerTiming): number {
+  const remaining = 1 - Math.max(elapsedMs, 0) / windowMs;
+  return Math.round(MAX_SPEED_BONUS * Math.max(remaining, 0));
+}
+
+export interface ScoreOptions extends MatchOptions {
+  /** Pass only where the speed bonus is enabled. */
+  timing?: AnswerTiming;
 }
 
 export interface ScoreResult {
@@ -82,11 +129,35 @@ export function scoreGuess(
   target: string,
   difficulty: Difficulty,
   currentStreak: number,
+  options: ScoreOptions = {},
 ): ScoreResult {
-  const outcome = classifyGuess(guess, target);
+  const outcome = classifyGuess(guess, target, options);
   const base = BASE_POINTS[outcome];
-  const streakBonus = outcome === GuessOutcome.CORRECT && currentStreak > 0 ? STREAK_BONUS : 0;
-  const points = Math.round((base + streakBonus) * DIFFICULTY_MULTIPLIER[difficulty]);
+  const isCorrect = outcome === GuessOutcome.CORRECT;
+  const streakBonus = isCorrect && currentStreak > 0 ? STREAK_BONUS : 0;
+  // Added after the multiplier so MAX_SPEED_BONUS is the real cap.
+  const timeBonus = isCorrect && options.timing ? speedBonus(options.timing) : 0;
+  const points = Math.round((base + streakBonus) * DIFFICULTY_MULTIPLIER[difficulty]) + timeBonus;
 
   return { outcome, points };
+}
+
+/**
+ * Scores a guess that may name either the title or the artist, keeping
+ * whichever classifies better.
+ */
+export function scoreLyricGuess(
+  guess: string,
+  lyric: { title: string; artist: string; difficulty: Difficulty; aliases?: string[] },
+  currentStreak: number,
+  timing?: AnswerTiming,
+): ScoreResult {
+  const { title, artist, difficulty, aliases } = lyric;
+  const byTitle = scoreGuess(guess, title, difficulty, currentStreak, { aliases, timing });
+  const byArtist = scoreGuess(guess, artist, difficulty, currentStreak, {
+    aliases,
+    timing,
+    isArtist: true,
+  });
+  return byArtist.points > byTitle.points ? byArtist : byTitle;
 }

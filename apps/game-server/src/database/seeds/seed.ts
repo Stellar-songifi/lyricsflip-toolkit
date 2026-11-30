@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { AppDataSource } from '../../config/data-source';
 import { Lyric, Difficulty } from '../../modules/lyrics/entities/lyric.entity';
+import { upsertLyrics } from './upsert-lyrics';
 
 const sampleLyrics: Partial<Lyric>[] = [
   {
@@ -49,15 +50,8 @@ async function run() {
   const dataSource = await AppDataSource.initialize();
   const repo = dataSource.getRepository(Lyric);
 
-  const existing = await repo.count();
-  if (existing > 0) {
-    console.log(`Skipping seed — "lyrics" already has ${existing} rows.`);
-    await dataSource.destroy();
-    return;
-  }
-
-  await repo.save(repo.create(sampleLyrics));
-  console.log(`Seeded ${sampleLyrics.length} lyrics.`);
+  const { inserted, updated } = await upsertLyrics(repo, sampleLyrics);
+  console.log(`Seeded lyrics: ${inserted} inserted, ${updated} updated.`);
 
   await dataSource.destroy();
 }

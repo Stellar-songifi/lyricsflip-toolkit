@@ -27,6 +27,10 @@ export class GameController {
     if (dto.mode === GameMode.HEAD_TO_HEAD) {
       throw new BadRequestException('Start a head-to-head match with POST /challenges');
     }
+    return this.gameService.createSession(userId, dto.mode, {
+      genre: dto.genre,
+      decade: dto.decade,
+    });
     return this.gameService.createSession(userId, dto.mode, { maxPlayers: dto.maxPlayers });
   }
 
