@@ -82,7 +82,7 @@ describe('HTTP routes', () => {
     expect(staked.body.status).toBe(WagerStatus.STAKED);
 
     const list = await request(server).get('/wagers').set('x-player', bob.id).expect(200);
-    expect(list.body.map((w: { id: string }) => w.id)).toContain(wager.id);
+    expect(list.body.items.map((w: { id: string }) => w.id)).toContain(wager.id);
   });
 
   it("hides a wager from players who aren't in it", async () => {

@@ -3,14 +3,18 @@
 TypeScript client for the [`pvp-escrow`](../../contracts/pvp-escrow) Soroban contract, plus amount
 helpers that keep stakes as stroop strings and never floats. It runs in Node (22.12+) and React Native.
 
-> Package name is a placeholder; nothing is published to npm. Use it from this workspace.
+## Install
+
+```bash
+npm install @lyricsflip-toolkit/sdk
+```
 
 ## What's in it
 
 | Export | What it does |
 |---|---|
 | `PvpEscrowClient` | One method per contract call. `openPot` (which takes the pot's stake `token`), `resolve` and `refund` sign with the resolver key and submit. `buildStake` and `buildClaimRefund` return a prepared transaction for a player's wallet to sign. |
-| `PvpEscrowClient#assertIsStake` | Throws unless a signed envelope is exactly `stake(potId, player)` on this contract. Run it on anything a client sends back. |
+| `PvpEscrowClient#assertIsStake` / `assertIsClaimRefund` | Throws unless a signed envelope is exactly `stake(potId, player)` (or `claim_refund(potId, player)`) on this contract. Run it on anything a client sends back. |
 | `PvpEscrowClient#getPot` / `getConfig` | Read contract state (free simulations). `getPot` returns `null` for an unknown pot. |
 | `SorobanRpc` | Builds, simulates, submits and polls. Every submission ends as `confirmed`, `pending` (outcome unknown: reconcile, don't retry blindly) or `failed` (definitely changed nothing). |
 | `toStroops`, `fromStroops`, `assertPositiveStroops`, ... | Amounts as decimal strings of base units (1 token = 10,000,000 stroops). They throw `InvalidAmountError` on floats, too many decimals, or values outside i128. |
@@ -70,6 +74,9 @@ const tx = await escrow.buildClaimRefund(wagerId, myAddress);
 const result = await rpc.signAndSubmit(tx, [Keypair.fromSecret(mySecret)]);
 console.log(result.status); // 'confirmed'
 ```
+
+A server built on [`@lyricsflip-toolkit/server`](../server) offers the same transaction through
+`POST /wagers/:id/claim-refund-transaction`, as a convenience while it is up.
 
 ## React Native
 

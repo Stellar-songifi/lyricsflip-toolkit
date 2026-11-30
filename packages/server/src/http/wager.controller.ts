@@ -1,7 +1,20 @@
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Inject,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Query,
+  UseGuards,
+  ValidationPipe,
+} from '@nestjs/common';
+import { PVP_SETTLEMENT_OPTIONS, PvpSettlementOptions } from '../options';
 import { WagerService } from '../wager/wager.service';
-import { SubmitStakeAuthDto, SubmitStakeDto } from './dto';
-import { StakeTransactionDto, UnsignedStakeAuthDto, WagerDto } from './response.dto';
+import { ListWagersDto, SubmitClaimRefundDto, SubmitStakeAuthDto, SubmitStakeDto } from './dto';
+import { StakeTransactionDto, UnsignedStakeAuthDto, WagerDto, WagerPageDto } from './response.dto';
 import { ApiBadRequestResponse, ApiBearerAuth, ApiConflictResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from './swagger';
 import { PlayerId, PvpPlayerGuard } from './player.guard';
 
@@ -16,13 +29,26 @@ import { PlayerId, PvpPlayerGuard } from './player.guard';
 @Controller('wagers')
 @UseGuards(PvpPlayerGuard)
 export class WagerController {
-  constructor(private readonly wagers: WagerService) {}
+  constructor(
+    private readonly wagers: WagerService,
+    @Inject(PVP_SETTLEMENT_OPTIONS) private readonly options: PvpSettlementOptions,
+  ) {}
 
-  @ApiOperation({ summary: "List the signed-in player's wagers" })
-  @ApiOkResponse({ type: WagerDto, isArray: true })
+  @ApiOperation({ summary: "List the signed-in player's wagers, newest first" })
+  @ApiOkResponse({ type: WagerPageDto })
+  @ApiBadRequestResponse()
   @Get()
-  list(@PlayerId() playerId: string) {
-    return this.wagers.listForPlayer(playerId);
+  async list(
+    @PlayerId() playerId: string,
+    @Query(new ValidationPipe({ whitelist: true })) query: ListWagersDto,
+  ) {
+    const page = await this.wagers.listForPlayer(playerId, {
+      status: query.status === undefined ? undefined : [query.status].flat(),
+      matchId: query.matchId,
+      limit: query.limit === undefined ? undefined : Number(query.limit),
+      cursor: query.cursor,
+    });
+    return this.options.legacyWagerListArray ? page.items : page;
   }
 
   @ApiOperation({ summary: "Get one of the player's wagers" })
@@ -119,5 +145,35 @@ export class WagerController {
     @Body() dto: SubmitStakeAuthDto,
   ) {
     return this.wagers.submitStakeAuth(id, playerId, dto.signedAuthEntryXdr);
+  }
+
+  /**
+   * The way out of a stuck pot. `{ transaction: null }` means no signature is
+   * needed: post to `/claim-refund` directly.
+   */
+  @ApiOperation({ summary: 'After the pot deadline: build the transaction that takes your stake back' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiOkResponse({ type: StakeTransactionDto })
+  @ApiNotFoundResponse()
+  @ApiBadRequestResponse({ description: 'The deadline has not passed, or you have no stake in the pot.' })
+  @Post(':id/claim-refund-transaction')
+  @HttpCode(200)
+  async claimRefundTransaction(@Param('id', ParseUUIDPipe) id: string, @PlayerId() playerId: string) {
+    return { transaction: await this.wagers.buildClaimRefundTransaction(id, playerId) };
+  }
+
+  @ApiOperation({ summary: 'Submit your refund claim (the signed transaction, or nothing in mock mode)' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiOkResponse({ type: WagerDto })
+  @ApiNotFoundResponse()
+  @ApiBadRequestResponse()
+  @Post(':id/claim-refund')
+  @HttpCode(200)
+  claimRefund(
+    @Param('id', ParseUUIDPipe) id: string,
+    @PlayerId() playerId: string,
+    @Body() dto: SubmitClaimRefundDto,
+  ) {
+    return this.wagers.submitClaimRefund(id, playerId, dto.signedTransactionXdr ?? null);
   }
 }

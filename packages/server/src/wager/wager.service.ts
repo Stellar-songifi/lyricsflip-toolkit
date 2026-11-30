@@ -1,25 +1,19 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
 import {
-  CreateWagerInput,
-  MatchResult,
-  WagerCore,
-  WagerCoreDeps,
-} from '@lyricsflip-toolkit/core';
-import { ESCROW_GATEWAY, EscrowGateway, UnsignedStake } from '../escrow/escrow.gateway';
-import { PVP_SETTLEMENT_OPTIONS, PvpSettlementOptions } from '../options';
-import { WalletLinkService } from '../wallet/wallet-link.service';
-import { PvpEvent } from './wager.events';
-import { Wager } from './wager.entity';
-import { TypeOrmWagerRepository } from './typeorm-wager.repository';
-
-export type { CreateWagerInput, MatchResult } from '@lyricsflip-toolkit/core';
-import { DataSource, IsNull, Not, Repository } from 'typeorm';
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { IsNull, Not, Repository } from 'typeorm';
 import { InvalidAmountError, assertPositiveStroops } from '@lyricsflip-toolkit/sdk';
 import {
   ESCROW_GATEWAY,
   EscrowGateway,
+  PotState,
   SubmitOutcome,
   UnsignedStake,
   UnsignedStakeAuth,
@@ -27,7 +21,8 @@ import {
 import { DEFAULTS, PVP_SETTLEMENT_OPTIONS, PvpSettlementOptions } from '../options';
 import { WalletLinkService } from '../wallet/wallet-link.service';
 import { PvpEvent } from './wager.events';
-import { WagerEvent } from './wager-event.entity';
+import { OperatorActionName, OperatorActionOutcome, WagerAudit } from './wager-audit.entity';
+import { WagerCursor, decodeCursor, encodeCursor } from './wager-cursor';
 import { SettlementKind, Wager, WagerStatus } from './wager.entity';
 
 /**
@@ -80,6 +75,45 @@ export interface CreateWagerInput {
 /** The result of a finished match, as decided by the game server. */
 export type MatchResult = { winnerId: string } | { draw: true };
 
+/** Filters and paging for {@link WagerService.listForPlayer}. */
+export interface ListWagersQuery {
+  /** Only wagers in one of these statuses. */
+  status?: WagerStatus[];
+  /** Only the wager for this match. */
+  matchId?: string;
+  /** Page size, 1–100. Default 50. */
+  limit?: number;
+  /** `nextCursor` from the previous page. */
+  cursor?: string;
+}
+
+export interface WagerPage {
+  /** Newest first. */
+  items: Wager[];
+  /** Pass as `cursor` to get the next page; `null` on the last one. */
+  nextCursor: string | null;
+}
+
+export const DEFAULT_PAGE_SIZE = 50;
+export const MAX_PAGE_SIZE = 100;
+
+/** A `failed` wager and what its pot says right now. */
+export interface FailedWager {
+  wager: Wager;
+  /** `null` when the escrow has no pot, or it couldn't be read (see `potError`). */
+  pot: PotState | null;
+  potError?: string;
+}
+
+/** What an operator action does to a wager once the pot agrees with it. */
+interface OperatorPlan {
+  changes: Partial<Wager>;
+  details?: Record<string, unknown>;
+}
+
+/** The pot disagrees with what the operator asked for. */
+class Refusal extends Error {}
+
 /**
  * Drives a wager through
  * `pending → awaiting_stakes → staked → settling → won | refunded`,
@@ -98,46 +132,16 @@ export type MatchResult = { winnerId: string } | { draw: true };
  * Status changes use conditional updates (`WHERE status = ...`), so two
  * requests racing on the same wager can't both win a transition.
  */
-/**
- * Thin NestJS adapter over the framework-agnostic {@link WagerCore}.
- *
- * All state-machine, settlement and reconciliation logic lives in
- * `@lyricsflip-toolkit/core`; this class only wires the core to NestJS
- * providers (the TypeORM repository, the escrow gateway, wallet links and
- * the module options) and keeps the public method surface existing
- * consumers already depend on.
- */
 @Injectable()
 export class WagerService {
-  private readonly core: WagerCore;
+  private readonly logger = new Logger(WagerService.name);
 
   constructor(
-    @InjectRepository(Wager) wagers: Repository<Wager>,
-    @Inject(ESCROW_GATEWAY) escrow: EscrowGateway,
-    walletLinks: WalletLinkService,
-    @Inject(PVP_SETTLEMENT_OPTIONS) options: PvpSettlementOptions,
-  ) {
-    const deps: WagerCoreDeps = {
-      wagers: new TypeOrmWagerRepository(wagers),
-      escrow,
-      walletLinks,
-      options,
-      logger: new Logger(WagerService.name),
-      emit: (event: PvpEvent) => options.onEvent?.(event),
-    };
-    this.core = new WagerCore(deps);
-  }
-
-  // --- proposing and accepting --------------------------------------------
-
-  create(input: CreateWagerInput): Promise<Wager> {
-    return this.core.create(input);
     @InjectRepository(Wager) private readonly wagers: Repository<Wager>,
-    @InjectRepository(WagerEvent) private readonly events: Repository<WagerEvent>,
+    @InjectRepository(WagerAudit) private readonly audit: Repository<WagerAudit>,
     @Inject(ESCROW_GATEWAY) private readonly escrow: EscrowGateway,
     private readonly walletLinks: WalletLinkService,
     @Inject(PVP_SETTLEMENT_OPTIONS) private readonly options: PvpSettlementOptions,
-    private readonly dataSource: DataSource,
   ) {}
 
   // --- proposing and accepting --------------------------------------------
@@ -174,22 +178,64 @@ export class WagerService {
     return wager;
   }
 
-  accept(wagerId: string, playerId: string): Promise<Wager> {
-    return this.core.accept(wagerId, playerId);
+  /**
+   * Player two accepts. This is the only way a pot gets opened, so no stake
+   * is ever requested from someone who hasn't agreed to it.
+   */
+  async accept(wagerId: string, playerId: string): Promise<Wager> {
+    let wager = await this.findById(wagerId);
+    if (playerId !== wager.playerBId) {
+      throw new ForbiddenException('Only the invited player can accept this wager');
+    }
+    if (wager.acceptedAt) {
+      return wager; // already accepted; accepting again is a no-op
+    }
+    if (wager.status !== WagerStatus.PENDING) {
+      throw new BadRequestException(`This wager can't be accepted (status: ${wager.status})`);
+    }
+    if (this.acceptWindowPassed(wager)) {
+      await this.transition(wager.id, WagerStatus.PENDING, { status: WagerStatus.CANCELLED });
+      throw new BadRequestException('This wager has expired');
+    }
+
+    const [addressA, addressB] = await Promise.all([
+      this.walletLinks.getAddress(wager.playerAId),
+      this.walletLinks.getAddress(wager.playerBId),
+    ]);
+    if (!addressA || !addressB) {
+      throw new BadRequestException('Both players need a linked, verified wallet');
+    }
+
+    // Record the acceptance and the payout addresses first, then open the pot.
+    const claimed = await this.wagers.update(
+      { id: wager.id, status: WagerStatus.PENDING, acceptedAt: IsNull() },
+      { acceptedAt: new Date(), playerAAddress: addressA, playerBAddress: addressB },
+    );
+    wager = await this.findById(wager.id);
+    if (!claimed.affected) {
+      return wager; // a concurrent accept got there first
+    }
+    return this.openPot(wager);
   }
 
-  decline(wagerId: string, playerId: string): Promise<Wager> {
-    return this.core.decline(wagerId, playerId);
+  /** Player two says no. Only before accepting; nothing has moved. */
+  async decline(wagerId: string, playerId: string): Promise<Wager> {
+    const wager = await this.findById(wagerId);
+    if (playerId !== wager.playerBId) {
+      throw new ForbiddenException('Only the invited player can decline this wager');
+    }
+    return this.cancelPending(wager);
   }
 
-  cancel(wagerId: string, playerId: string): Promise<Wager> {
-    return this.core.cancel(wagerId, playerId);
+  /** Either player withdraws a wager that hasn't been accepted yet. */
+  async cancel(wagerId: string, playerId: string): Promise<Wager> {
+    const wager = await this.findById(wagerId);
+    this.requirePlayer(wager, playerId);
+    return this.cancelPending(wager);
   }
 
   // --- staking -----------------------------------------------------------
 
-  buildStakeTransaction(wagerId: string, playerId: string): Promise<UnsignedStake | null> {
-    return this.core.buildStakeTransaction(wagerId, playerId);
   /**
    * The transaction `playerId` must sign to stake, or `null` when no
    * signature is needed (mock or custodial mode — call `submitStake`).
@@ -207,12 +253,15 @@ export class WagerService {
     }
   }
 
-  submitStake(
+  /**
+   * Submits a player's stake. The stake only counts once the pot confirms
+   * it, and the wager only becomes `staked` once the pot holds both.
+   */
+  async submitStake(
     wagerId: string,
     playerId: string,
     signedTransactionXdr: string | null,
   ): Promise<Wager> {
-    return this.core.submitStake(wagerId, playerId, signedTransactionXdr);
     const wager = await this.findById(wagerId);
     const side = this.requireStakeable(wager, playerId);
 
@@ -222,7 +271,7 @@ export class WagerService {
       playerId,
       signedTransactionXdr,
     );
-    return this.recordStakeOutcome(wager, side, outcome);
+    return this.recordStakeOutcome(wager, side, playerId, outcome);
   }
 
   /**
@@ -246,10 +295,15 @@ export class WagerService {
       throw new BadRequestException('This settlement mode does not relay stake authorisations');
     }
     const outcome = await this.escrow.submitStakeAuth(wager.id, this.addressOf(wager, side), signedAuthEntryXdr);
-    return this.recordStakeOutcome(wager, side, outcome);
+    return this.recordStakeOutcome(wager, side, playerId, outcome);
   }
 
-  private async recordStakeOutcome(wager: Wager, side: 'A' | 'B', outcome: SubmitOutcome): Promise<Wager> {
+  private async recordStakeOutcome(
+    wager: Wager,
+    side: 'A' | 'B',
+    playerId: string,
+    outcome: SubmitOutcome,
+  ): Promise<Wager> {
     if (outcome.txHash) {
       await this.wagers.update(
         { id: wager.id },
@@ -269,10 +323,57 @@ export class WagerService {
     return this.syncStakesFromPot(wager.id);
   }
 
+  // --- reclaiming a stake after the deadline ------------------------------
+
+  /**
+   * The `claim_refund` transaction `playerId` must sign to take their stake
+   * back, or `null` when no signature is needed (mock mode — call
+   * `submitClaimRefund`). Refused until the pot's deadline has passed, and
+   * once their stake is no longer in the pot.
+   */
+  async buildClaimRefundTransaction(wagerId: string, playerId: string): Promise<UnsignedStake | null> {
+    const { wager, address } = await this.requireClaimable(wagerId, playerId);
+    return this.escrow.buildClaimRefund(wager.id, address);
+  }
+
+  /** Submits a player's `claim_refund` and brings the wager up to date with the pot. */
+  async submitClaimRefund(
+    wagerId: string,
+    playerId: string,
+    signedTransactionXdr: string | null,
+  ): Promise<Wager> {
+    const { wager, address } = await this.requireClaimable(wagerId, playerId);
+    const outcome = await this.escrow.submitClaimRefund(wager.id, address, signedTransactionXdr);
+    if (outcome.status === 'failed') {
+      this.logger.error(
+        `Wager ${wager.id}: claim_refund failed for player ${playerId}: ${outcome.error ?? 'unknown error'}`,
+      );
+      throw new BadRequestException({
+        code: 'CLAIM_REJECTED',
+        message: 'The escrow refused the refund claim. Nothing was changed.',
+      });
+    }
+
+    // Once every stake is back, the wager is over. A `settling` or `failed`
+    // wager is left to the reconciler or an operator.
+    const pot = await this.escrow.getPot(wager.id);
+    const current = await this.findById(wager.id);
+    if (
+      pot?.status === 'refunded' &&
+      (current.status === WagerStatus.AWAITING_STAKES || current.status === WagerStatus.STAKED)
+    ) {
+      const claimed = await this.transition(current.id, current.status, {
+        status: WagerStatus.SETTLING,
+        settlementKind: SettlementKind.REFUND,
+        winnerId: null,
+      });
+      if (claimed) return this.finish(current, WagerStatus.REFUNDED);
+    }
+    return this.findById(wager.id);
+  }
+
   // --- settlement (server only) -------------------------------------------
 
-  settle(wagerId: string, result: MatchResult): Promise<Wager> {
-    return this.core.settle(wagerId, result);
   /**
    * Settles a finished match. **Only the game server calls this**, once it
    * has decided the result; no HTTP route exposes it.
@@ -326,24 +427,284 @@ export class WagerService {
     throw new ConflictException('Could not claim this wager for settlement; try again');
   }
 
-  settleMatch(matchId: string, result: MatchResult): Promise<Wager | null> {
-    return this.core.settleMatch(matchId, result);
+  /** `settle`, looked up by the game's match id. */
+  async settleMatch(matchId: string, result: MatchResult): Promise<Wager | null> {
+    const wager = await this.findByMatchId(matchId);
+    return wager ? this.settle(wager.id, result) : null;
   }
 
-  abort(wagerId: string, reason: string): Promise<Wager> {
-    return this.core.abort(wagerId, reason);
+  /**
+   * Abandons a wager that can't be played: refunds whatever was staked, or
+   * cancels it if the pot was never opened. Server only.
+   */
+  async abort(wagerId: string, reason: string): Promise<Wager> {
+    const wager = await this.findById(wagerId);
+    if (wager.status === WagerStatus.PENDING && !wager.acceptedAt) {
+      return this.cancelPending(wager);
+    }
+    if (wager.status !== WagerStatus.AWAITING_STAKES && wager.status !== WagerStatus.STAKED) {
+      throw new BadRequestException(`This wager can't be aborted (status: ${wager.status})`);
+    }
+    this.logger.log(`Aborting wager ${wager.id}: ${reason}`);
+    const claimed = await this.transition(wager.id, wager.status, {
+      status: WagerStatus.SETTLING,
+      settlementKind: SettlementKind.REFUND,
+      winnerId: null,
+    });
+    if (!claimed) return this.findById(wager.id);
+    return this.submitSettlement(await this.findById(wager.id));
   }
 
   // --- reconciliation -----------------------------------------------------
 
-  reconcile(wagerId: string): Promise<Wager> {
-    return this.core.reconcile(wagerId);
+  /**
+   * Moves a wager whose last step had an unknown outcome to its true state,
+   * by reading the pot. Safe to call at any time and from any instance.
+   *
+   * A `settling` wager ends as `won` only if the pot was paid out, and as
+   * `refunded` only if the pot was actually refunded — never by guessing.
+   */
+  async reconcile(wagerId: string): Promise<Wager> {
+    const wager = await this.findById(wagerId);
+    switch (wager.status) {
+      case WagerStatus.PENDING:
+        if (wager.acceptedAt) return this.openPot(wager);
+        if (this.acceptWindowPassed(wager)) return this.cancelPending(wager);
+        return wager;
+      case WagerStatus.AWAITING_STAKES: {
+        const synced = await this.syncStakesFromPot(wager.id);
+        if (synced.status === WagerStatus.AWAITING_STAKES && this.stakeWindowPassed(synced)) {
+          return this.abort(synced.id, 'players did not both stake in time');
+        }
+        return synced;
+      }
+      case WagerStatus.SETTLING:
+        return this.reconcileSettlement(wager);
+      default:
+        return wager;
+    }
+  }
+
+  // --- operator actions (failed wagers) -----------------------------------
+
+  /** `failed` wagers, oldest first, each with its pot as it is now. */
+  async listFailed(limit = MAX_PAGE_SIZE): Promise<FailedWager[]> {
+    const failed = await this.wagers.find({
+      where: { status: WagerStatus.FAILED },
+      order: { updatedAt: 'ASC', id: 'ASC' },
+      take: limit,
+    });
+    return Promise.all(
+      failed.map(async (wager): Promise<FailedWager> => {
+        try {
+          return { wager, pot: await this.escrow.getPot(wager.id) };
+        } catch (err) {
+          this.logger.warn(`Could not read the pot of wager ${wager.id}: ${this.describeError(err)}`);
+          return { wager, pot: null, potError: 'The pot could not be read' };
+        }
+      }),
+    );
+  }
+
+  /** The operator actions taken on a wager, oldest first. */
+  auditTrail(wagerId: string): Promise<WagerAudit[]> {
+    return this.audit.find({ where: { wagerId }, order: { createdAt: 'ASC' } });
+  }
+
+  /**
+   * Moves a failed wager back to `settling` with the intent it already
+   * recorded, and reconciles it. Use it once whatever stopped the settlement
+   * is fixed (an unfunded resolver, a paused contract, an RPC outage).
+   */
+  retrySettlement(wagerId: string, operatorId: string, reason: string): Promise<Wager> {
+    return this.operatorAction('retry_settlement', wagerId, operatorId, reason, async (wager, pot) => {
+      if (!wager.settlementKind) {
+        throw new Refusal('This wager never recorded a settlement, so there is nothing to retry');
+      }
+      if (wager.settlementKind === SettlementKind.PAYOUT) {
+        if (pot.status === 'refunded') {
+          throw new Refusal('A payout was intended, but the pot was refunded');
+        }
+        if (pot.status === 'resolved') {
+          this.requireSameWinner(wager, pot);
+        } else if (!(pot.playerAStaked && pot.playerBStaked)) {
+          throw new Refusal('A payout was intended, but the pot no longer holds both stakes');
+        }
+      } else if (pot.status === 'resolved') {
+        throw new Refusal('A refund was intended, but the pot was paid out');
+      }
+      return { changes: {} };
+    });
+  }
+
+  /**
+   * Gives up on a failed wager's settlement and returns whatever stakes the pot
+   * holds to the players who made them.
+   */
+  forceRefund(wagerId: string, reason: string, operatorId: string): Promise<Wager> {
+    return this.operatorAction('force_refund', wagerId, operatorId, reason, async (wager, pot) => {
+      if (pot.status === 'resolved') {
+        throw new Refusal('The pot was already paid out, so it cannot be refunded');
+      }
+      if (wager.settlementKind === SettlementKind.PAYOUT && wager.settlementTxHash && this.escrow.lookup) {
+        const lookup = await this.escrow.lookup(wager.settlementTxHash);
+        if (lookup.status === 'confirmed') {
+          throw new Refusal(`The payout ${wager.settlementTxHash} succeeded on-chain; wait for the pot`);
+        }
+      }
+      return {
+        changes: {
+          settlementKind: SettlementKind.REFUND,
+          winnerId: null,
+          settlementTxHash: null,
+          settlementLedger: null,
+        },
+      };
+    });
+  }
+
+  /**
+   * Records that an operator settled the pot by hand (e.g. with the Stellar
+   * CLI). The pot must already be `resolved` or `refunded`; the wager ends as
+   * the pot says. Nothing is submitted.
+   */
+  markResolvedManually(
+    wagerId: string,
+    txHash: string,
+    reason: string,
+    operatorId: string,
+  ): Promise<Wager> {
+    return this.operatorAction('mark_resolved', wagerId, operatorId, reason, async (wager, pot) => {
+      if (!txHash?.trim() || txHash.length > 128) {
+        throw new Refusal('Give the hash of the transaction that settled the pot');
+      }
+      if (pot.status !== 'resolved' && pot.status !== 'refunded') {
+        throw new Refusal(`The pot is still ${pot.status}: it has not been settled`);
+      }
+      if (pot.status === 'resolved') {
+        if (wager.settlementKind !== SettlementKind.PAYOUT) {
+          throw new Refusal('The pot was paid out, but this wager recorded no winner');
+        }
+        this.requireSameWinner(wager, pot);
+      }
+      let txVerified = false;
+      if (this.escrow.lookup) {
+        const lookup = await this.escrow.lookup(txHash);
+        if (lookup.status === 'failed') {
+          throw new Refusal(`Transaction ${txHash} failed on-chain`);
+        }
+        // `pending` also covers transactions older than the RPC node keeps.
+        txVerified = lookup.status === 'confirmed';
+      }
+      return {
+        changes: {
+          status: pot.status === 'resolved' ? WagerStatus.WON : WagerStatus.REFUNDED,
+          settlementKind: wager.settlementKind ?? SettlementKind.REFUND,
+          settlementTxHash: txHash,
+          settlementLedger: null,
+        },
+        details: { txHash, txVerified },
+      };
+    });
+  }
+
+  /**
+   * The shared path of every operator action: read the pot, let `judge` refuse
+   * it, then change the wager and write the audit row in one transaction. A
+   * refusal is audited too. The escrow is only called after that commits.
+   */
+  private async operatorAction(
+    action: OperatorActionName,
+    wagerId: string,
+    operatorId: string,
+    reason: string,
+    judge: (wager: Wager, pot: PotState) => Promise<OperatorPlan>,
+  ): Promise<Wager> {
+    if (!operatorId?.trim()) throw new BadRequestException('An operator id is required');
+    if (!reason?.trim()) throw new BadRequestException('A reason is required');
+    const wager = await this.findById(wagerId);
+    const details: Record<string, unknown> = {
+      fromStatus: wager.status,
+      failureReason: wager.failureReason,
+      settlementKind: wager.settlementKind,
+      winnerId: wager.winnerId,
+      settlementTxHash: wager.settlementTxHash,
+    };
+    const record = (repo: Repository<WagerAudit>, outcome: OperatorActionOutcome, extra: object) =>
+      repo.save(
+        repo.create({ wagerId, operatorId, action, reason, outcome, details: { ...details, ...extra } }),
+      );
+
+    let plan: OperatorPlan;
+    try {
+      if (wager.status !== WagerStatus.FAILED) {
+        throw new Refusal(`Only a failed wager can be repaired (status: ${wager.status})`);
+      }
+      let pot: PotState | null;
+      try {
+        pot = await this.escrow.getPot(wager.id);
+      } catch (err) {
+        this.logger.warn(`Could not read the pot of wager ${wager.id}: ${this.describeError(err)}`);
+        throw new Refusal('The pot could not be read; try again');
+      }
+      details.pot = pot;
+      if (!pot) throw new Refusal('The escrow has no pot for this wager');
+      if (
+        pot.playerA !== wager.playerAAddress ||
+        pot.playerB !== wager.playerBAddress ||
+        pot.stakeAmount !== wager.stakeAmount
+      ) {
+        throw new Refusal("The pot's players or stake do not match this wager");
+      }
+      plan = await judge(wager, pot);
+    } catch (err) {
+      if (!(err instanceof Refusal)) throw err;
+      await record(this.audit, 'refused', { refusal: err.message });
+      throw new ConflictException(err.message);
+    }
+
+    const claimed = await this.wagers.manager.transaction(async (manager) => {
+      const result = await manager.update(
+        Wager,
+        { id: wagerId, status: WagerStatus.FAILED },
+        {
+          status: WagerStatus.SETTLING,
+          failureReason: null,
+          reconcileAttempts: 0,
+          nextAttemptAt: null,
+          ...plan.changes,
+        },
+      );
+      const applied = Boolean(result.affected);
+      await record(manager.getRepository(WagerAudit), applied ? 'applied' : 'refused', {
+        ...plan.details,
+        ...(applied ? {} : { refusal: 'Another action changed the wager first' }),
+      });
+      return applied;
+    });
+    if (!claimed) throw new ConflictException('Another action changed this wager first');
+    this.logger.warn(`Operator ${operatorId} applied ${action} to wager ${wagerId}: ${reason}`);
+
+    const updated = await this.findById(wagerId);
+    if (updated.status !== WagerStatus.SETTLING) {
+      await this.emit({
+        type: updated.status === WagerStatus.WON ? 'wager.won' : 'wager.refunded',
+        wager: updated,
+      });
+      return updated;
+    }
+    return this.reconcileSettlement(updated);
+  }
+
+  private requireSameWinner(wager: Wager, pot: PotState): void {
+    const intended = wager.winnerId === wager.playerAId ? wager.playerAAddress : wager.playerBAddress;
+    if (pot.winner && pot.winner !== intended) {
+      throw new Refusal('The pot paid a different player than this wager intended');
+    }
   }
 
   // --- reads --------------------------------------------------------------
 
-  findById(id: string): Promise<Wager> {
-    return this.core.findById(id);
   async findById(id: string): Promise<Wager> {
     const wager = await this.wagers.findOne({ where: { id } });
     if (!wager) throw new NotFoundException(`Wager ${id} not found`);
@@ -361,25 +722,60 @@ export class WagerService {
     return wager;
   }
 
-  async listForPlayer(playerId: string, limit = 50): Promise<Wager[]> {
-    return this.wagers.find({
-      where: [{ playerAId: playerId }, { playerBId: playerId }],
-      order: { createdAt: 'DESC' },
-      take: Math.min(limit, 200),
-    });
+  /** One page of a player's wagers, newest first, ordered by `(createdAt, id)`. */
+  async listForPlayer(playerId: string, query: ListWagersQuery = {}): Promise<WagerPage> {
+    const limit = query.limit ?? DEFAULT_PAGE_SIZE;
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE_SIZE) {
+      throw new BadRequestException(`limit must be between 1 and ${MAX_PAGE_SIZE}`);
+    }
+    let after: WagerCursor | null = null;
+    if (query.cursor) {
+      after = decodeCursor(query.cursor);
+      if (!after) throw new BadRequestException('Invalid cursor');
+    }
+
+    const builder = this.wagers
+      .createQueryBuilder('w')
+      .where('(w.playerAId = :playerId OR w.playerBId = :playerId)', { playerId });
+    if (query.status?.length) {
+      builder.andWhere('w.status IN (:...statuses)', { statuses: query.status });
+    }
+    if (query.matchId !== undefined) {
+      builder.andWhere('w.matchId = :matchId', { matchId: query.matchId });
+    }
+    if (after) {
+      builder.andWhere('(w.createdAt, w.id) < (CAST(:createdAt AS timestamptz), CAST(:id AS uuid))', {
+        ...after,
+      });
+    }
+    // A `Date` drops the microseconds Postgres keeps, which would skip or
+    // repeat rows at a page boundary, so the cursor carries the database's text.
+    const { entities, raw } = await builder
+      .addSelect(
+        `to_char(w."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+        'cursor_created_at',
+      )
+      .orderBy('w.createdAt', 'DESC')
+      .addOrderBy('w.id', 'DESC')
+      .limit(limit + 1)
+      .getRawAndEntities();
+
+    const items = entities.slice(0, limit);
+    const last = items[items.length - 1];
+    const nextCursor =
+      entities.length > limit
+        ? encodeCursor({ createdAt: raw[limit - 1].cursor_created_at, id: last.id })
+        : null;
+    return { items, nextCursor };
   }
 
   /**
-   * Wagers the background sweep should look at: those whose `nextAttemptAt`
-   * has passed (or was never set), oldest due first.
+   * Wagers the background sweep should look at, oldest due first: those whose
+   * scheduled `nextAttemptAt` has passed, and those never scheduled that have
+   * been untouched since `olderThan`.
    */
-  async findNeedingAttention(now: Date, limit = 100): Promise<Wager[]> {
-    return this.wagers
-      .createQueryBuilder('w')
-      .where('w.status IN (:...statuses)', {
-        statuses: [WagerStatus.PENDING, WagerStatus.AWAITING_STAKES, WagerStatus.SETTLING],
-      })
-      .andWhere('(w.nextAttemptAt IS NULL OR w.nextAttemptAt <= :now)', { now })
+  async findNeedingAttention(olderThan: Date, limit = 100): Promise<Wager[]> {
+    return this.needingAttention(olderThan)
       .orderBy('w.nextAttemptAt', 'ASC', 'NULLS FIRST')
       .addOrderBy('w.updatedAt', 'ASC')
       .take(limit)
@@ -387,14 +783,20 @@ export class WagerService {
   }
 
   /** How many wagers are currently waiting for the reconciler. */
-  async countNeedingAttention(now: Date): Promise<number> {
+  async countNeedingAttention(olderThan: Date): Promise<number> {
+    return this.needingAttention(olderThan).getCount();
+  }
+
+  private needingAttention(olderThan: Date) {
     return this.wagers
       .createQueryBuilder('w')
       .where('w.status IN (:...statuses)', {
         statuses: [WagerStatus.PENDING, WagerStatus.AWAITING_STAKES, WagerStatus.SETTLING],
       })
-      .andWhere('(w.nextAttemptAt IS NULL OR w.nextAttemptAt <= :now)', { now })
-      .getCount();
+      .andWhere(
+        '((w.nextAttemptAt IS NULL AND w.updatedAt <= :olderThan) OR w.nextAttemptAt <= :now)',
+        { olderThan, now: new Date() },
+      );
   }
 
   // --- internals ------------------------------------------------------------
@@ -461,8 +863,12 @@ export class WagerService {
     return updated;
   }
 
-  /** Submits the recorded settlement intent and records what happened. */
-  private async submitSettlement(wager: Wager): Promise<Wager> {
+  /**
+   * Submits the recorded settlement intent and records what happened.
+   * `onFailure` says what a definite failure still needs: see
+   * {@link reconcileSettlement}.
+   */
+  private async submitSettlement(wager: Wager, onFailure: 'record' | 'observe' = 'record'): Promise<Wager> {
     let outcome: SubmitOutcome;
     if (wager.settlementKind === SettlementKind.PAYOUT) {
       const winnerAddress =
@@ -485,19 +891,28 @@ export class WagerService {
     if (outcome.status === 'failed') {
       this.logger.warn(`Wager ${wager.id} settlement failed (${outcome.error}); checking the pot`);
       // The pot says what really happened; a retry is left to the next sweep.
-      return this.reconcileSettlement(await this.findById(wager.id));
+      return this.reconcileSettlement(await this.findById(wager.id), onFailure);
     }
-    // Confirmed: trust it for the immediate response. The wager stays
-    // `settling` and the background sweep confirms it against the pot, so a
-    // lagging RPC node can't trigger a resubmission here.
-    return this.findById(wager.id);
+    // Confirmed means included in a ledger and successful, which is final. The
+    // pot isn't re-read here: a lagging RPC node must not trigger a resubmission.
+    return this.finish(
+      wager,
+      wager.settlementKind === SettlementKind.PAYOUT ? WagerStatus.WON : WagerStatus.REFUNDED,
+    );
   }
 
   /**
-   * Reconciles a `settling` wager against the pot. Called from the background
-   * sweep only; never resubmits recursively within the same call.
+   * Reconciles a `settling` wager against the pot. If the pot shows nothing
+   * yet, `mode` decides what happens next, so one call never resubmits twice:
+   *
+   * - `retry`: count an attempt and submit again.
+   * - `record`: count an attempt, and leave the retry to the next sweep.
+   * - `observe`: this attempt is already counted; do nothing more.
    */
-  private async reconcileSettlement(wager: Wager): Promise<Wager> {
+  private async reconcileSettlement(
+    wager: Wager,
+    mode: 'retry' | 'record' | 'observe' = 'retry',
+  ): Promise<Wager> {
     const pot = await this.escrow.getPot(wager.id);
     const payout = wager.settlementKind === SettlementKind.PAYOUT;
 
@@ -525,12 +940,14 @@ export class WagerService {
       );
     }
 
+    if (mode === 'observe') return wager;
+
     // The intended call hasn't landed. Before resubmitting, check whether the
     // previous submission actually made it on-chain: if it did, the pot is
     // simply lagging, so wait for it instead of paying fees for a duplicate.
-    if (wager.settlementTxHash) {
+    if (wager.settlementTxHash && this.escrow.lookup) {
       const lookup = await this.escrow.lookup(wager.settlementTxHash);
-      if (lookup.status === 'succeeded') {
+      if (lookup.status === 'confirmed') {
         this.logger.log(
           `Wager ${wager.id}: settlement ${wager.settlementTxHash} already landed; waiting for the pot`,
         );
@@ -546,8 +963,8 @@ export class WagerService {
       return this.fail(wager, `Settlement did not land after ${attempts} attempts`);
     }
     const recorded = await this.recordAttempt(wager, attempts);
-    if (recorded.status !== WagerStatus.SETTLING) return recorded;
-    return this.submitSettlement(recorded);
+    if (mode === 'record' || recorded.status !== WagerStatus.SETTLING) return recorded;
+    return this.submitSettlement(recorded, 'observe');
   }
 
   /**
@@ -621,6 +1038,29 @@ export class WagerService {
     throw new ForbiddenException('You are not a player in this wager');
   }
 
+  private async requireClaimable(
+    wagerId: string,
+    playerId: string,
+  ): Promise<{ wager: Wager; address: string }> {
+    const wager = await this.findById(wagerId);
+    const side = this.requirePlayer(wager, playerId);
+    const pot = wager.playerAAddress ? await this.escrow.getPot(wager.id) : null;
+    if (!pot) throw new BadRequestException('This wager has no pot to claim from');
+    if (pot.status !== 'open' && pot.status !== 'staked') {
+      throw new BadRequestException(`The pot is already ${pot.status}`);
+    }
+    // The contract accepts a claim only in a ledger strictly after the deadline.
+    if ((await this.escrow.currentLedger()) <= pot.deadlineLedger) {
+      throw new BadRequestException(
+        `The pot's deadline (ledger ${pot.deadlineLedger}) has not passed yet`,
+      );
+    }
+    if (!(side === 'A' ? pot.playerAStaked : pot.playerBStaked)) {
+      throw new BadRequestException('You have no stake in this pot');
+    }
+    return { wager, address: this.addressOf(wager, side) };
+  }
+
   private requireStakeable(wager: Wager, playerId: string): 'A' | 'B' {
     const side = this.requirePlayer(wager, playerId);
     if (wager.status !== WagerStatus.AWAITING_STAKES) {
@@ -632,45 +1072,27 @@ export class WagerService {
     return side;
   }
 
-  findByMatchId(matchId: string): Promise<Wager | null> {
-    return this.core.findByMatchId(matchId);
+  private addressOf(wager: Wager, side: 'A' | 'B'): string {
+    return (side === 'A' ? wager.playerAAddress : wager.playerBAddress) as string;
   }
 
-  getForPlayer(wagerId: string, playerId: string): Promise<Wager> {
-    return this.core.getForPlayer(wagerId, playerId);
+  private acceptWindowPassed(wager: Wager): boolean {
+    const windowMs = (this.options.acceptWindowSeconds ?? DEFAULTS.acceptWindowSeconds) * 1000;
+    return wager.createdAt.getTime() + windowMs < Date.now();
   }
 
-  listForPlayer(playerId: string, limit = 50): Promise<Wager[]> {
-    return this.core.listForPlayer(playerId, limit);
+  private stakeWindowPassed(wager: Wager): boolean {
+    if (!wager.acceptedAt) return false;
+    const windowMs = (this.options.stakeWindowSeconds ?? DEFAULTS.stakeWindowSeconds) * 1000;
+    return wager.acceptedAt.getTime() + windowMs < Date.now();
   }
 
-  findNeedingAttention(olderThan: Date, limit = 100): Promise<Wager[]> {
-    return this.core.findNeedingAttention(olderThan, limit);
-  /**
-   * Records an event for delivery. By default the event is written to the
-   * `pvp_wager_events` outbox and delivered asynchronously by the
-   * dispatcher, so a crash between the status commit and the handler
-   * finishing cannot lose it. Delivery is **at-least-once**: handlers must
-   * be idempotent. Set `synchronousEmit` for tests that want the old
-   * in-process behaviour.
-   */
+  /** Tells the host app. A throwing handler never undoes the status change. */
   private async emit(event: PvpEvent): Promise<void> {
-    if (this.options.synchronousEmit) {
-      try {
-        await this.options.onEvent?.(event);
-      } catch (err) {
-        this.logger.error(`onEvent handler threw for ${event.type}`, err as Error);
-      }
-      return;
-    }
     try {
-      await this.events.insert({
-        wagerId: event.wager.id,
-        type: event.type,
-        payload: event as unknown as Record<string, unknown>,
-      });
+      await this.options.onEvent?.(event);
     } catch (err) {
-      this.logger.error(`Failed to record ${event.type} for wager ${event.wager.id}`, err as Error);
+      this.logger.error(`onEvent handler threw for ${event.type}`, err as Error);
     }
   }
 

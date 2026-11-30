@@ -4,9 +4,16 @@ A NestJS module for staked head-to-head matches: wager state machine, server-onl
 crash-safe reconciliation and SEP-10 wallet linking, on top of the
 [`pvp-escrow`](../../contracts/pvp-escrow) contract.
 
-> Package name is a placeholder; nothing is published to npm. Use it from this workspace.
-
 ## Install into a NestJS app
+
+NestJS, TypeORM and the Stellar SDK are peer dependencies, so the module shares your app's copies:
+
+```bash
+npm install @lyricsflip-toolkit/server @nestjs/common @nestjs/core @nestjs/typeorm typeorm \
+  reflect-metadata @stellar/stellar-sdk
+```
+
+`@nestjs/swagger` is optional.
 
 ```ts
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -59,9 +66,11 @@ exports `WagerService`, `WalletLinkService` and `Sep10Service`.
 | `acceptWindowSeconds` | 900 | Pending wagers older than this are cancelled |
 | `stakeWindowSeconds` | 900 | Accepted wagers not fully staked by then are refunded |
 | `reconcile.enabled` / `intervalSeconds` / `minAgeSeconds` / `maxAttempts` | true / 60 / 60 / 8 | Background sweeper |
-| `abortBeforeDeadlineLedgers` | 720 (~1 hour) | Staked wagers whose pot deadline is this close are aborted and refunded by the reconciler before players can `claim_refund` |
-| `onEvent(event)` | — | Called for each wager event (at-least-once, see below) |
-| `synchronousEmit` | false | Call `onEvent` inline after the status change commits instead of via the outbox dispatcher. For tests only; loses events if the process dies. |
+| `reconcile.baseDelayMs` / `maxDelayMs` | 30,000 / 900,000 | Backoff between retries of a settlement |
+| `reconcile.concurrency` / `timeBudgetSeconds` | 4 / 50 | Wagers reconciled in parallel, and how long one sweep may keep picking up work |
+| `onEvent(event)` | — | Called for each wager event (see below) |
+| `authorizeOperator(request)` | — | Returns an operator id or `null`. Guards the `/ops` routes; without it they refuse everyone. |
+| `legacyWagerListArray` | false | `GET /wagers` returns a plain array instead of `{ items, nextCursor }`. Removed in the next release. |
 | `controllers` | true | Mount the HTTP routes below |
 
 Invalid combinations (stellar mode without its settings, custodial on `public`, a timeout outside the
@@ -80,22 +89,78 @@ contract's limits) throw at boot.
 | `settleMatch(matchId, result)` | `settle` by your match id |
 | `abort(wagerId, reason)` | Refunds whatever was staked, or cancels an unaccepted wager |
 | `reconcile(wagerId)` | Moves a wager to its true state by reading the pot. The sweeper calls this. |
-| `findById`, `findByMatchId`, `getForPlayer`, `listForPlayer` | Reads |
+| `buildClaimRefundTransaction(wagerId, playerId)` / `submitClaimRefund(wagerId, playerId, signedXdr \| null)` | After the pot deadline, a player takes their stake back |
+| `listFailed()`, `retrySettlement`, `forceRefund`, `markResolvedManually`, `auditTrail` | Operator tooling, see below |
+| `findById`, `findByMatchId`, `getForPlayer` | Reads |
+| `listForPlayer(playerId, { status?, matchId?, limit?, cursor? })` | `{ items, nextCursor }`, newest first |
 
 ## HTTP routes
 
-All routes need `authenticate` to return a player id. None of them creates, settles or refunds a wager.
+Player routes need `authenticate` to return a player id. None of them creates or settles a wager, or
+refunds anything but the caller's own stake after the pot deadline.
 
 | Route | Purpose |
 |---|---|
-| `GET /wagers` | The player's wagers |
+| `GET /wagers` | The player's wagers, [paged and filtered](#listing-wagers) |
 | `GET /wagers/:id` | One wager (players of it only) |
 | `POST /wagers/:id/accept` · `/decline` · `/cancel` | Player two accepts or declines; either player cancels before acceptance |
 | `POST /wagers/:id/stake-transaction` | `{ transaction: { transactionXdr, networkPassphrase } \| null }` |
 | `POST /wagers/:id/stake` | `{ signedTransactionXdr? }` |
+| `POST /wagers/:id/claim-refund-transaction` | After the pot deadline: `{ transaction }` for the player to sign (`null` in mock mode). 400 before it. |
+| `POST /wagers/:id/claim-refund` | `{ signedTransactionXdr? }` |
 | `GET /wallet` | The player's linked wallet |
 | `POST /wallet/challenge` · `/wallet/verify` | SEP-10 link a wallet to the signed-in player |
 | `GET /wager/resolver-address` | The resolver public key the server signs with right now (stellar mode only) — see the runbook below |
+
+## Listing wagers
+
+`GET /wagers?status=staked&status=settling&matchId=m-1&limit=50&cursor=…`
+
+All parameters are optional. `status` may repeat, `limit` is 1–100 (default 50), and the response is
+`{ items, nextCursor }`, ordered newest first by `(createdAt, id)`. Pass `nextCursor` back as `cursor`
+until it is `null`. `matchId` matches at most one wager.
+
+## Reclaiming a stake
+
+Once a pot's `deadline_ledger` has passed, each player may take their own stake back with the
+contract's `claim_refund`. The two `claim-refund` routes build and relay that transaction; the player
+signs it and pays its fee (fee sponsorship covers stakes only). When the last stake is returned, the
+wager becomes `refunded`.
+
+The server is a convenience, not a requirement: the same transaction can be built straight from the
+SDK with `PvpEscrowClient.buildClaimRefund`, with no server at all. See the
+[SDK example](../sdk/README.md#example-a-player-reclaims-their-stake-after-a-timeout).
+
+## Operator tooling for failed wagers
+
+A `failed` wager needs a person. Set `authorizeOperator` to a check that only your staff pass:
+
+```ts
+authorizeOperator: (req) => verifyStaffSession(req), // operator id, or null = 403
+```
+
+| Route | CLI | What it does |
+|---|---|---|
+| `GET /ops/wagers/failed` | `pvp-ops list` | Up to 100 failed wagers, oldest first, with `failureReason` and the pot |
+| `POST /ops/wagers/:id/retry-settlement` `{ reason }` | `pvp-ops retry <id> --reason …` | Back to `settling` with the recorded intent, then reconciles |
+| `POST /ops/wagers/:id/force-refund` `{ reason }` | `pvp-ops refund <id> --reason …` | Drops the intent and refunds the stakes in the pot |
+| `POST /ops/wagers/:id/mark-resolved` `{ txHash, reason }` | `pvp-ops resolve <id> <txHash> --reason …` | Closes a wager whose pot you already settled by hand |
+| `GET /ops/wagers/:id/audit` | `pvp-ops audit <id>` | Every action taken on the wager |
+
+```bash
+export PVP_OPS_URL=https://api.example.com PVP_OPS_TOKEN=<operator token>
+npx pvp-ops list
+```
+
+Every action reads the pot first and answers 409 if the pot disagrees: players or stake that don't
+match the wager, no pot, a paid-out pot for a refund, a refunded or short pot for a payout, or an
+unsettled pot for `mark-resolved`. Applied **and** refused actions are written to `pvp_wager_audit`
+(operator, time, action, reason, and the wager and pot as they were).
+
+Limits: the contract's `get_pot` doesn't name the winner, so in stellar mode check on-chain who a
+resolved pot paid before `mark-resolved`. A `txHash` the RPC node no longer remembers is accepted and
+recorded with `txVerified: false`. A wager whose pot never opened has nothing to act on and stays
+`failed`.
 
 ## Rotating the resolver key
 
@@ -135,30 +200,9 @@ readable on-chain via `get_config` — so the route never leaks a secret.
 `onEvent` receives `{ type, wager }`, where `type` is one of `wager.created`, `wager.accepted`,
 `wager.staked`, `wager.won`, `wager.refunded`, `wager.cancelled` or `wager.failed`.
 
-### Delivery guarantees
-
-Events are written to the `pvp_wager_events` outbox in the same transaction as the status change,
-so an event is never lost once the change commits. A background dispatcher (interval plus a
-PostgreSQL advisory lock, like the reconciler) then calls `onEvent` for undelivered rows, marks them
-delivered and retries failures with backoff.
-
-Delivery is **at-least-once**: if the process dies after `onEvent` runs but before the row is marked
-delivered, the event is delivered again on a later dispatch. **Handlers must be idempotent** — key
-your side effects on the wager id and event type (or a dedupe table) so a repeated `wager.staked`
-does not start a match twice and a repeated `wager.won` does not notify twice.
-
-Set `synchronousEmit: true` to call `onEvent` inline after the commit (the old behaviour). Use it
-only in tests; it gives no durability guarantee.
-
-## Aborting staked wagers before the pot deadline
-
-If the game never calls `settle`, the pot's `deadline_ledger` eventually passes and either player can
-call `claim_refund`, leaving the server with a half-refunded pot and a `settle` that fails with
-`PotNotStaked`. To prevent that, the reconciler tracks the current ledger (RPC `getLatestLedger` in
-stellar mode, `currentMockLedger` in mock mode) and treats a `staked` wager as needing attention once
-its pot deadline is within `abortBeforeDeadlineLedgers`. Such wagers are aborted with a refund and a
-`wager.failed` event carrying a `POT_EXPIRED` reason, so the game can cancel the match. Wagers far
-from their deadline are untouched.
+`onEvent` is called inline, right after the status change commits. Errors it throws are logged and
+ignored. Delivery is not durable: if the process dies in between, the event is lost, so a game should
+also be able to recover from the wager's status.
 
 ## Error codes
 
@@ -167,16 +211,17 @@ server-side with the wager id. Failures are mapped to stable codes:
 
 | Code | Meaning |
 |---|---|
-| `STAKE_REJECTED` | The contract rejected the stake (e.g. `PotNotOpen`, `AlreadyStaked`) |
-| `INSUFFICIENT_BALANCE` | The player's token balance is too low to stake |
-| `POT_EXPIRED` | The pot's deadline has passed or is about to; the wager is refunded |
-| `POT_NOT_STAKED` | Settlement was attempted on a pot that is not fully staked |
-| `STAKE_PENDING` | The stake transaction has not confirmed yet; retry later |
-| `INTERNAL_ERROR` | Anything unmapped; details are in the server log only |
+| `STAKE_REJECTED` | The escrow rejected the stake |
+| `INSUFFICIENT_BALANCE` | The player's balance is too low to stake |
+| `POT_EXPIRED` | The pot's deadline has passed |
+| `INVALID_ENVELOPE` | The signed stake transaction was unreadable or not this stake |
+| `STAKE_BUILD_FAILED` | The stake transaction could not be built |
+| `CLAIM_BUILD_FAILED` / `CLAIM_REJECTED` / `INVALID_CLAIM_ENVELOPE` | A refund claim could not be built, was refused, or was not this claim |
 
 ## Tables
 
-`pvp_wagers`, `pvp_wallet_links`, `pvp_mock_pots` and `pvp_wager_events`, created by
+`pvp_wagers`, `pvp_wager_audit`, `pvp_wallet_links`, `pvp_sep10_redeemed`, `pvp_mock_pots` and
+`pvp_wager_events` (currently unused), created by
 `PVP_MIGRATIONS` (PostgreSQL 13+).
 
 ## Tests

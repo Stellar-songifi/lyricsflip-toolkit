@@ -6,7 +6,7 @@ import { FeeSponsor } from './fee-sponsor';
 
 /** Ledgers (~5s each) a smart wallet has to sign and return a stake authorisation. */
 const STAKE_AUTH_VALID_LEDGERS = 60;
-import { toUserFacingError } from '../wager/wager.errors';
+import { mapWagerError } from '../wager/wager-errors';
 import {
   InvalidStakeAuthError,
   InvalidStakeEnvelopeError,
@@ -174,7 +174,7 @@ export class StellarEscrowGateway implements EscrowGateway, OnApplicationBootstr
     } catch (err) {
       // The SDK message can echo an RPC URL or raw XDR; keep it server-side only.
       this.logger.warn(`buildStake failed for pot ${potId}: ${(err as Error).message}`);
-      const mapped = toUserFacingError(err);
+      const mapped = mapWagerError(err);
       throw new BadRequestException({ code: mapped.code, message: mapped.message });
     }
   }
@@ -202,7 +202,7 @@ export class StellarEscrowGateway implements EscrowGateway, OnApplicationBootstr
     } catch (err) {
       this.logger.warn(`submitStake rejected the envelope for pot ${potId}: ${(err as Error).message}`);
       if (err instanceof InvalidStakeEnvelopeError) {
-        const mapped = toUserFacingError(err);
+        const mapped = mapWagerError(err);
         throw new BadRequestException({ code: mapped.code, message: mapped.message });
       }
       throw new BadRequestException({
@@ -218,6 +218,55 @@ export class StellarEscrowGateway implements EscrowGateway, OnApplicationBootstr
       return toOutcome(await this.client.rpc.submit(sponsored));
     }
     return toOutcome(await this.client.rpc.submit(transaction));
+  }
+
+  async buildClaimRefund(potId: string, player: string): Promise<UnsignedStake> {
+    try {
+      const transaction = await this.client.buildClaimRefund(
+        potId,
+        player,
+        this.config.stakeTxTimeoutSeconds ?? DEFAULTS.stakeTxTimeoutSeconds,
+      );
+      return { transactionXdr: transaction.toXDR(), networkPassphrase: this.config.networkPassphrase };
+    } catch (err) {
+      this.logger.warn(`buildClaimRefund failed for pot ${potId}: ${(err as Error).message}`);
+      throw new BadRequestException({
+        code: 'CLAIM_BUILD_FAILED',
+        message: 'The refund transaction could not be prepared. Please try again.',
+      });
+    }
+  }
+
+  /**
+   * The player pays this fee themselves: sponsorship covers stakes only, so a
+   * stuck pot can't be used to drain the fee account.
+   */
+  async submitClaimRefund(
+    potId: string,
+    player: string,
+    signedTransactionXdr: string | null,
+  ): Promise<SubmitOutcome> {
+    if (!signedTransactionXdr) {
+      throw new BadRequestException('Sign the refund transaction in your wallet and send it back');
+    }
+    let transaction;
+    try {
+      transaction = this.client.rpc.fromXdr(signedTransactionXdr);
+      this.client.assertIsClaimRefund(transaction, potId, player);
+    } catch (err) {
+      this.logger.warn(`submitClaimRefund rejected the envelope for pot ${potId}: ${(err as Error).message}`);
+      throw new BadRequestException({
+        code: 'INVALID_CLAIM_ENVELOPE',
+        message: 'Not the signed refund transaction for this wager',
+      });
+    }
+    return toOutcome(await this.client.rpc.submit(transaction));
+  }
+
+  async currentLedger(): Promise<number> {
+    // `getHealth`, not `getLatestLedger`: the latter also decodes the ledger
+    // header, which fails as soon as the network runs a newer XDR than the SDK.
+    return (await this.client.rpc.server.getHealth()).latestLedger;
   }
 
   /**
@@ -269,6 +318,10 @@ export class StellarEscrowGateway implements EscrowGateway, OnApplicationBootstr
     return this.attempt('refund', async () =>
       this.client.refund(await this.resolverKeys.resolve(), potId),
     );
+  }
+
+  async lookup(txHash: string): Promise<SubmitOutcome> {
+    return toOutcome(await this.client.rpc.lookup(txHash));
   }
 
   async getPot(potId: string): Promise<PotState | null> {

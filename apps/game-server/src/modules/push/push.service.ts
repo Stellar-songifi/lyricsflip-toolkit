@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { PushMessage, PushTransport } from './expo-push.client';
+import { PushReceipt } from './push-receipt.entity';
 import { PushToken } from './push-token.entity';
 
 const EXPO_TOKEN = /^Expo(nent)?PushToken\[[A-Za-z0-9_-]+\]$/;
@@ -13,6 +14,7 @@ export class PushService {
   constructor(
     @InjectRepository(PushToken) private readonly tokens: Repository<PushToken>,
     private readonly transport: PushTransport,
+    @InjectRepository(PushReceipt) private readonly receipts?: Repository<PushReceipt>,
   ) {}
 
   static isExpoToken(token: string): boolean {
@@ -38,8 +40,40 @@ export class PushService {
       const tickets = await this.transport.send(messages);
       const dead = tickets.filter((t) => t.error === 'DeviceNotRegistered').map((t) => t.token);
       if (dead.length) await this.tokens.delete({ token: In(dead) });
+      if (this.receipts) {
+        const rows = tickets
+          .filter((t) => t.receiptId)
+          .map((t) => this.receipts!.create({ receiptId: t.receiptId as string, token: t.token }));
+        if (rows.length) await this.receipts.save(rows);
+      }
     } catch (err) {
       this.logger.warn(`Push to ${userId} failed: ${(err as Error).message}`);
     }
+  }
+
+  /** Fetches pending receipts and prunes tokens reported dead. */
+  async sweepReceipts(): Promise<void> {
+    if (!this.receipts) return;
+    const pending = await this.receipts.find();
+    if (pending.length === 0) return;
+    const ids = pending.map((r) => r.receiptId);
+    let results: Array<{ id: string; status: string; details?: { error?: string } }> = [];
+    try {
+      results = await this.transport.getReceipts(ids);
+    } catch (err) {
+      this.logger.warn(`Receipt fetch failed: ${(err as Error).message}`);
+      return;
+    }
+    const deadTokens: string[] = [];
+    const processed = new Set<string>();
+    for (const r of results) {
+      processed.add(r.id);
+      if (r.details?.error === 'DeviceNotRegistered') {
+        const row = pending.find((p) => p.receiptId === r.id);
+        if (row) deadTokens.push(row.token);
+      }
+    }
+    if (deadTokens.length) await this.tokens.delete({ token: In(deadTokens) });
+    await this.receipts.delete({ receiptId: In([...processed]) });
   }
 }
