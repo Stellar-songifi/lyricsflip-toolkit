@@ -9,6 +9,10 @@ helpers that keep stakes as stroop strings and never floats. It runs in Node (22
 npm install @lyricsflip-toolkit/sdk
 ```
 
+**[API reference](docs/api/README.md)**: every public class, function and type, generated from
+the source with TypeDoc. Regenerate it with `npm run docs -w @lyricsflip-toolkit/sdk` and commit
+the result; CI fails on TypeDoc warnings or a stale copy.
+
 ## What's in it
 
 | Export | What it does |
@@ -27,12 +31,13 @@ npm install @lyricsflip-toolkit/sdk
 
 | Option | Default | What it does |
 |---|---|---|
-| `rpcUrl` | — | Soroban RPC endpoint. An `http://` URL also sets `allowHttp`. |
+| `rpcUrl` | — | Soroban RPC endpoint, or an array of them in order of preference. An `http://` URL also sets `allowHttp`. |
+| `endpointCooldownMs` | `30_000` | How long an endpoint that just failed is tried only as a last resort. |
 | `networkPassphrase` | — | Network the transactions are built for. |
 | `maxFee` | `10_000_000n` | Fee ceiling per operation, in stroops. |
 | `timeoutSeconds` | `60` | Seconds a built transaction stays valid — the ledger validity window. |
 | **`httpTimeoutMs`** | **`15_000`** | **Per-request HTTP timeout, in milliseconds. `0` disables it.** |
-| `pollAttempts` | `30` | Polls (about one per second) before a submission is called `pending`. |
+| `pollAttempts` | `30` | Polls (about one per second) before a submission is called `pending`. Override per call: `submit(tx, 90)`, `waitFor(hash, 90)`. |
 | `tryAgainAttempts` | `5` | Resubmissions when the network queue is full. |
 | `logger` | `console` | Receives the SDK's warnings. |
 | `onFeeFallback` | — | Called before building with a fallback inclusion fee. Throw to abort. |
@@ -74,6 +79,22 @@ const rpc = new SorobanRpc({
 });
 ```
 
+
+### Failover
+
+```ts
+const rpc = new SorobanRpc({
+  rpcUrl: ['https://rpc-primary.example.com', 'https://rpc-backup.example.com'],
+  networkPassphrase: 'Test SDF Network ; September 2015',
+  httpTimeoutMs: 5_000, // how long a silent endpoint costs before the next is tried
+});
+```
+
+A timeout, refused connection, HTTP 5xx, 408 or 429 moves the request to the next
+endpoint and rests the failed one for `endpointCooldownMs`. An error the node
+*answers* with, such as a failed simulation, is not retried. If one endpoint never
+answered a submission and another rejects it, the result is `pending`, not
+`failed`: the first may have accepted it.
 
 ## Example: a player reclaims their stake after a timeout
 

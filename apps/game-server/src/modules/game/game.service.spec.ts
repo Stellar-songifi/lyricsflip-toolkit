@@ -197,12 +197,12 @@ describe('GameService session length', () => {
 
   it('finishes early when the lyric pool runs dry mid-game (issue #37)', async () => {
     const { service, lyrics, events } = setup(10);
-    // Only two lyrics exist, but the session is configured for five rounds.
+    // Only three lyrics exist, but the session is configured for five rounds.
     lyrics.count.mockResolvedValueOnce(5);
     let served = 0;
     lyrics.getRandom.mockImplementation(async () => {
       served += 1;
-      if (served > 2) {
+      if (served > 3) {
         const { NotFoundException } = await import('@nestjs/common');
         throw new NotFoundException('No lyrics available');
       }
@@ -554,6 +554,49 @@ describe('GameService.requireParticipant (issue #29)', () => {
   });
 });
 
+describe('GameService room lobby (#89)', () => {
+  it('waits in the lobby, with no card shown, until the host starts it', async () => {
+    const { service } = setup(5);
+    const room = await service.createSession('host', GameMode.ROOM);
+    await service.joinSession(room.id, 'guest');
+
+    expect(room.status).toBe(GameSessionStatus.WAITING);
+    await expect(service.getCurrentLyric(room.id)).rejects.toThrow(/hasn't started/);
+    await expect(service.submitGuess(room.id, 'host', 'x')).rejects.toThrow(/not active/);
+    await expect(service.startRoom(room.id, 'guest')).rejects.toThrow(ForbiddenException);
+
+    const started = await service.startRoom(room.id, 'host');
+    expect(started.status).toBe(GameSessionStatus.ACTIVE);
+    expect(started.roundStartedAt).toBeInstanceOf(Date);
+    await expect(service.startRoom(room.id, 'host')).rejects.toThrow(/not waiting/);
+    await expect(service.joinSession(room.id, 'late')).rejects.toThrow(/already started/);
+    // A player already seated can still come back.
+    await expect(service.joinSession(room.id, 'guest')).resolves.toBeDefined();
+  });
+
+  it('rejects the join past maxPlayers, even when joins arrive together', async () => {
+    const { service } = setup(5);
+    const room = await service.createSession('host', GameMode.ROOM, { maxPlayers: 3 });
+
+    const joins = await Promise.allSettled(
+      ['a', 'b', 'c'].map((id) => service.joinSession(room.id, id)),
+    );
+
+    expect(joins.map((j) => j.status)).toEqual(['fulfilled', 'fulfilled', 'rejected']);
+    expect((await service.getSession(room.id)).playerIds).toEqual(['host', 'a', 'b']);
+    await expect(service.joinSession(room.id, 'd')).rejects.toThrow(/full/);
+  });
+
+  it('validates maxPlayers', async () => {
+    const { service } = setup(5);
+    for (const maxPlayers of [1, 51, 2.5]) {
+      await expect(service.createSession('host', GameMode.ROOM, { maxPlayers })).rejects.toThrow(
+        /maxPlayers/,
+      );
+    }
+    await expect(service.createSession('host', GameMode.SOLO, { maxPlayers: 4 })).rejects.toThrow(
+      /only applies to rooms/,
+    );
 describe('GameService gamesPlayed (issue #97)', () => {
   it('counts a finished session once, not once per guess', async () => {
     const { service, users } = setup(3);

@@ -65,7 +65,14 @@ export interface Logger {
 }
 
 export interface SorobanRpcOptions {
-  rpcUrl: string;
+  /**
+   * One Soroban RPC endpoint, or several in order of preference. A request that
+   * fails at the network level (timeout, connection refused, HTTP 5xx, 408 or
+   * 429) is retried on the next one.
+   */
+  rpcUrl: string | string[];
+  /** How long an endpoint that just failed is tried only as a last resort, in ms. Default 30,000. */
+  endpointCooldownMs?: number;
   networkPassphrase: string;
   /** Fee ceiling per operation, in stroops. Default 10,000,000 (1 XLM). */
   maxFee?: bigint;
@@ -101,6 +108,13 @@ const DEFAULT_MAX_FEE = 10_000_000n;
 /** The network's minimum inclusion fee, used only when no better one is known. */
 const FLOOR_INCLUSION_FEE = '100';
 export const DEFAULT_HTTP_TIMEOUT_MS = 15_000;
+export const DEFAULT_ENDPOINT_COOLDOWN_MS = 30_000;
+
+interface Endpoint {
+  server: rpc.Server;
+  /** Time (ms since the epoch) until which this endpoint is considered unhealthy. */
+  downUntil: number;
+}
 
 /**
  * A small wrapper around Soroban JSON-RPC that keeps fee policy, retries and
@@ -111,12 +125,16 @@ export const DEFAULT_HTTP_TIMEOUT_MS = 15_000;
  * Node-only APIs (it runs in React Native),
  * and with `pending` kept separate from `failed`: an unknown outcome must
  * never be treated as a definite failure, or a retry could pay twice.
+ *
+ * Given several endpoints, every request fails over between them; see
+ * {@link SorobanRpc.withFailover}.
  */
 export class SorobanRpc {
-  readonly server: rpc.Server;
   readonly networkPassphrase: string;
   /** Per-request HTTP timeout applied to every RPC call, in milliseconds. */
   readonly httpTimeoutMs: number;
+  private readonly endpoints: Endpoint[];
+  private readonly endpointCooldownMs: number;
   private readonly maxFee: bigint;
   private readonly timeoutSeconds: number;
   private readonly pollAttempts: number;
@@ -134,17 +152,24 @@ export class SorobanRpc {
   private readonly feeFallbacks = new WeakMap<Transaction | FeeBumpTransaction, FeeFallback>();
 
   constructor(options: SorobanRpcOptions) {
-    this.server = new rpc.Server(options.rpcUrl, { allowHttp: options.rpcUrl.startsWith('http://') });
+    const urls = typeof options.rpcUrl === 'string' ? [options.rpcUrl] : options.rpcUrl;
+    if (urls.length === 0) throw new Error('rpcUrl needs at least one endpoint');
     this.httpTimeoutMs = options.httpTimeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
-    // `rpc.Server`'s own `timeout` option is declared but never forwarded to its
-    // HTTP client, so passing it there is a no-op and a slow node hangs forever
-    // (verified against @stellar/stellar-sdk 17.2.0). `httpClient.defaults` is
-    // the extension point the SDK documents for per-server HTTP config, and its
-    // `timeout` cancels the in-flight fetch through `AbortSignal.timeout` /
-    // `AbortController` — so the socket is released instead of merely abandoned.
-    // Every call, including `sendTransaction` and the `pollTransaction` loop,
-    // goes through this same client.
-    this.server.httpClient.defaults.timeout = this.httpTimeoutMs;
+    this.endpointCooldownMs = options.endpointCooldownMs ?? DEFAULT_ENDPOINT_COOLDOWN_MS;
+    this.endpoints = urls.map((url) => {
+      const server = new rpc.Server(url, { allowHttp: url.startsWith('http://') });
+      // `rpc.Server`'s own `timeout` option is declared but never forwarded to
+      // its HTTP client, so passing it there is a no-op and a slow node hangs
+      // forever (verified against @stellar/stellar-sdk 17.2.0).
+      // `httpClient.defaults` is the extension point the SDK documents for
+      // per-server HTTP config, and its `timeout` cancels the in-flight fetch
+      // through `AbortSignal.timeout` / `AbortController` — so the socket is
+      // released instead of merely abandoned. Every call, including
+      // `sendTransaction` and the `pollTransaction` loop, goes through this
+      // same client.
+      server.httpClient.defaults.timeout = this.httpTimeoutMs;
+      return { server, downUntil: 0 };
+    });
     this.networkPassphrase = options.networkPassphrase;
     this.maxFee = options.maxFee ?? DEFAULT_MAX_FEE;
     this.timeoutSeconds = options.timeoutSeconds ?? 60;
@@ -153,6 +178,50 @@ export class SorobanRpc {
     this.badSeqRetries = options.badSeqRetries ?? 3;
     this.logger = options.logger ?? console;
     this.onFeeFallback = options.onFeeFallback;
+  }
+
+  /** The endpoint a request would try first right now. */
+  get server(): rpc.Server {
+    return this.byHealth()[0].server;
+  }
+
+  /**
+   * Runs `request` against the configured endpoints until one answers. Healthy
+   * endpoints come first, in the order given; one that just failed is skipped
+   * for `endpointCooldownMs`, and tried only if all the others fail too.
+   *
+   * Only network-level failures move on to the next endpoint. An answer from a
+   * node, including an RPC or simulation error, is returned or thrown as is.
+   * `request` may run more than once, so it must be safe to repeat.
+   *
+   * @param onEndpointFailure - Called each time an endpoint fails.
+   */
+  async withFailover<T>(
+    request: (server: rpc.Server) => Promise<T>,
+    onEndpointFailure?: () => void,
+  ): Promise<T> {
+    let lastError: unknown;
+    for (const endpoint of this.byHealth()) {
+      try {
+        const result = await request(endpoint.server);
+        endpoint.downUntil = 0;
+        return result;
+      } catch (err) {
+        if (!isEndpointFailure(err)) throw err;
+        endpoint.downUntil = Date.now() + this.endpointCooldownMs;
+        lastError = err;
+        onEndpointFailure?.();
+      }
+    }
+    throw lastError;
+  }
+
+  private byHealth(): Endpoint[] {
+    const now = Date.now();
+    // The sort is stable, so healthy endpoints keep their configured order.
+    return [...this.endpoints].sort(
+      (a, b) => Math.max(a.downUntil, now) - Math.max(b.downUntil, now),
+    );
   }
 
   /**
@@ -167,6 +236,10 @@ export class SorobanRpc {
     args: xdr.ScVal[],
     timeoutSeconds = this.timeoutSeconds,
   ): Promise<Transaction> {
+    const account =
+      typeof source === 'string'
+        ? await this.withFailover((server) => server.getAccount(source))
+        : source;
     const account = typeof source === 'string' ? await this.server.getAccount(source) : source;
     const { fee, fallback } = await this.inclusionFee();
     const transaction = new TransactionBuilder(account, {
@@ -180,6 +253,7 @@ export class SorobanRpc {
     // which contract error a failed simulation hit.
     let prepared: Transaction;
     try {
+      return await this.withFailover((server) => server.prepareTransaction(transaction));
       const simulation = await this.server.simulateTransaction(transaction, undefined, undefined, true);
       if (rpc.Api.isSimulationError(simulation)) {
         throw new SimulationError(method, contractId, simulation.error, simulation.events);
@@ -203,7 +277,7 @@ export class SorobanRpc {
       .addOperation(new Contract(contractId).call(method, ...args))
       .setTimeout(this.timeoutSeconds)
       .build();
-    const simulation = await this.server.simulateTransaction(transaction);
+    const simulation = await this.withFailover((server) => server.simulateTransaction(transaction));
     if (rpc.Api.isSimulationError(simulation)) {
       throw new SimulationError(method, contractId, simulation.error, simulation.events);
     }
@@ -227,6 +301,7 @@ export class SorobanRpc {
   async submitSequenced(
     signer: Keypair,
     build: (account: Account) => Promise<Transaction>,
+    pollAttempts = this.pollAttempts,
     options: SubmitOptions = {},
   ): Promise<Submission> {
     const source = signer.publicKey();
@@ -234,19 +309,28 @@ export class SorobanRpc {
     type Queued = { done: Submission } | { hash: string };
     const queued = await this.withSourceLock<Queued>(source, async () => {
       for (let attempt = 0; ; attempt++) {
-        const cached = this.sequences.get(source) ?? (await this.server.getAccount(source)).sequenceNumber();
+        const cached =
+          this.sequences.get(source) ??
+          (await this.withFailover((server) => server.getAccount(source))).sequenceNumber();
         // TransactionBuilder bumps the account it is given; hand it a copy.
         const transaction = await build(new Account(source, cached));
         built = transaction;
         transaction.sign(signer);
         const hash = hashHex(transaction);
         let sent: rpc.Api.SendTransactionResponse;
+        let unanswered = false;
         try {
-          sent = await this.sendWithBackoff(transaction);
+          sent = await this.sendWithBackoff(transaction, () => (unanswered = true));
         } catch (err) {
           // Unknown whether it reached the network: the sequence may be spent.
           this.sequences.delete(source);
           return { done: { status: 'pending', hash, error: `Submission error: ${message(err)}` } };
+        }
+        if (unanswered && isRejection(sent)) {
+          // An endpoint that never answered may have accepted it, so this
+          // rejection proves nothing: don't rebuild or report it failed.
+          this.sequences.delete(source);
+          return { hash };
         }
         if (sent.status === 'ERROR') {
           this.sequences.delete(source); // nothing was consumed, or our view is stale
@@ -268,6 +352,8 @@ export class SorobanRpc {
         return { hash };
       }
     });
+    if ('done' in queued) return queued.done;
+    return this.waitFor(queued.hash, pollAttempts);
     const submission = 'done' in queued ? queued.done : await this.waitFor(queued.hash, options);
     return this.withFeeFallback(submission, built);
   }
@@ -288,9 +374,16 @@ export class SorobanRpc {
     }
   }
 
-  private async sendWithBackoff(transaction: Transaction): Promise<rpc.Api.SendTransactionResponse> {
+  private async sendWithBackoff(
+    transaction: Transaction,
+    onEndpointFailure: () => void,
+  ): Promise<rpc.Api.SendTransactionResponse> {
     for (let attempt = 0; ; attempt++) {
-      const sent = await this.server.sendTransaction(transaction);
+      // Resending the same signed envelope is safe: it can only apply once.
+      const sent = await this.withFailover(
+        (server) => server.sendTransaction(transaction),
+        onEndpointFailure,
+      );
       if (sent.status !== 'TRY_AGAIN_LATER' || attempt >= this.tryAgainAttempts) return sent;
       await sleep(500 * 2 ** attempt);
     }
@@ -300,6 +393,10 @@ export class SorobanRpc {
   async signAndSubmit(
     transaction: Transaction,
     signers: Keypair[],
+    pollAttempts?: number,
+  ): Promise<Submission> {
+    for (const signer of signers) transaction.sign(signer);
+    return this.submit(transaction, pollAttempts);
     options: SubmitOptions = {},
   ): Promise<Submission> {
     for (const signer of signers) transaction.sign(signer);
@@ -310,9 +407,12 @@ export class SorobanRpc {
    * Submits a signed transaction and waits for it to reach a ledger.
    * `sendTransaction` only queues; a queued transaction can still fail, so
    * this polls before reporting anything as confirmed.
+   *
+   * @param pollAttempts - Overrides the `pollAttempts` option for this call.
    */
   async submit(
     transaction: Transaction | FeeBumpTransaction,
+    pollAttempts = this.pollAttempts,
     options: SubmitOptions = {},
   ): Promise<Submission> {
     return this.withFeeFallback(await this.sendAndWait(transaction, options), transaction);
@@ -324,28 +424,52 @@ export class SorobanRpc {
   ): Promise<Submission> {
     const hash = hashHex(transaction);
     let sent: rpc.Api.SendTransactionResponse;
+    let unanswered = false;
     for (let attempt = 0; ; attempt++) {
       try {
-        sent = await this.server.sendTransaction(transaction);
+        sent = await this.withFailover(
+          (server) => server.sendTransaction(transaction),
+          () => (unanswered = true),
+        );
       } catch (err) {
         // The request may have reached the network before failing.
         return { status: 'pending', hash, error: `Submission error: ${message(err)}` };
       }
       // TRY_AGAIN_LATER means the queue was full and the transaction was
       // not accepted; back off and resend.
-      if (sent.status !== 'TRY_AGAIN_LATER') break;
-      if (attempt >= this.tryAgainAttempts) {
-        return { status: 'failed', hash, error: 'Network queue full (TRY_AGAIN_LATER)' };
-      }
+      if (sent.status !== 'TRY_AGAIN_LATER' || attempt >= this.tryAgainAttempts) break;
       await sleep(500 * 2 ** attempt);
     }
-    if (sent.status === 'ERROR') {
+    // If an endpoint never answered, it may have accepted the transaction, so
+    // another one rejecting it doesn't prove it failed.
+    if (isRejection(sent) && !unanswered) {
       return {
         status: 'failed',
         hash,
-        error: `Rejected by the network: ${sent.errorResult?.toXDR('base64') ?? 'no result'}`,
+        error:
+          sent.status === 'TRY_AGAIN_LATER'
+            ? 'Network queue full (TRY_AGAIN_LATER)'
+            : `Rejected by the network: ${sent.errorResult?.toXDR('base64') ?? 'no result'}`,
       };
     }
+    // PENDING, DUPLICATE (this exact transaction is already in flight), or unknown.
+    return this.waitFor(hash, pollAttempts);
+  }
+
+  /**
+   * Polls a submitted transaction; `pending` if it isn't visible yet.
+   *
+   * @param pollAttempts - Overrides the `pollAttempts` option for this call.
+   */
+  async waitFor(hash: string, pollAttempts = this.pollAttempts): Promise<Submission> {
+    try {
+      const result = await this.withFailover((server) =>
+        server.pollTransaction(hash, {
+          attempts: pollAttempts,
+          sleepStrategy: rpc.LinearSleepStrategy,
+        }),
+      );
+      return toSubmission(hash, result);
     // PENDING, or DUPLICATE (this exact transaction is already in flight).
     return this.waitFor(hash, options);
   }
@@ -366,6 +490,7 @@ export class SorobanRpc {
   /** Looks a transaction up once, for reconciliation. */
   async lookup(hash: string, options: SubmitOptions = {}): Promise<Submission> {
     try {
+      return toSubmission(hash, await this.withFailover((server) => server.getTransaction(hash)));
       const result = await this.server.getTransaction(hash);
       return this.withEvents(toSubmission(hash, result), result, options);
     } catch (err) {
@@ -451,7 +576,7 @@ export class SorobanRpc {
   private async inclusionFee(): Promise<{ fee: string; fallback?: FeeFallback }> {
     let reason: string;
     try {
-      const stats = await this.server.getFeeStats();
+      const stats = await this.withFailover((server) => server.getFeeStats());
       const p90 = BigInt(stats.sorobanInclusionFee.p90);
       if (p90 > 0n) {
         this.lastGoodFee = (p90 < this.maxFee ? p90 : this.maxFee).toString();
@@ -522,6 +647,25 @@ function toSubmission(hash: string, result: rpc.Api.GetTransactionResponse): Sub
     return { status: 'failed', hash, ledger: result.ledger, error: 'Transaction failed on-chain' };
   }
   return { status: 'pending', hash, error: 'Not visible on the network yet' };
+}
+
+/**
+ * True when `err` means the endpoint didn't answer properly (timeout,
+ * connection failure, HTTP 5xx, 408 or 429), so another one is worth trying.
+ * A JSON-RPC error or a failed simulation is an answer, and returns false.
+ */
+export function isEndpointFailure(err: unknown): boolean {
+  const error = err as { isAxiosError?: boolean; response?: { status?: number } } | null;
+  const status = error?.response?.status;
+  if (status !== undefined) return status >= 500 || status === 408 || status === 429;
+  // The SDK's HTTP client marks its own errors; a bare `TypeError` is what
+  // `fetch` throws when no connection could be made.
+  if (error?.isAxiosError) return true;
+  return err instanceof TypeError && /fetch|network/i.test(err.message);
+}
+
+function isRejection(sent: rpc.Api.SendTransactionResponse): boolean {
+  return sent.status === 'ERROR' || sent.status === 'TRY_AGAIN_LATER';
 }
 
 /** True when the network rejected a transaction for a stale sequence number. */

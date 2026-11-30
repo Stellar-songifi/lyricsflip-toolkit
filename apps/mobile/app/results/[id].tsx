@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { fromStroops, multiplyStroops } from '@lyricsflip-toolkit/sdk';
+import { RematchButton } from '../../src/components/RematchButton';
 import { Body, Button, Screen, Title } from '../../src/components/ui';
 import type { GameSession, Wager } from '../../src/lib/api';
 import { useSession } from '../../src/lib/session';
@@ -12,18 +13,23 @@ export default function Results() {
   const router = useRouter();
   const { api, user, refreshUser } = useSession();
   const [session, setSession] = useState<GameSession | null>(null);
-  const [wager, setWager] = useState<Wager | null>(null);
+  // undefined until loaded, so a rematch never shows the wrong stake.
+  const [wager, setWager] = useState<Wager | null | undefined>(undefined);
 
   useEffect(() => {
     void refreshUser();
     let stop = false;
     async function poll() {
+      const [s, wagers] = await Promise.all([api.game.get(id), api.wagers.list().catch(() => null)]);
+      if (stop) return;
+      setSession(s);
+      const w = wagers ? (wagers.find((x) => x.matchId === id) ?? null) : undefined;
       const [s, w] = await Promise.all([api.game.get(id), api.wagers.forMatch(id).catch(() => null)]);
       if (stop) return;
       setSession(s);
       setWager(w);
       // Settlement is asynchronous on the server; keep checking until it lands.
-      if (w && !SETTLED.has(w.status)) setTimeout(() => void poll(), 2000);
+      if (w === undefined || (w && !SETTLED.has(w.status))) setTimeout(() => void poll(), 2000);
     }
     void poll();
     return () => {
@@ -51,6 +57,9 @@ export default function Results() {
                 ? 'Settlement needs an operator; your stake is safe in escrow.'
                 : 'Settling the stakes…'}
         </Body>
+      ) : null}
+      {session.mode === 'head_to_head' && session.status === 'finished' ? (
+        <RematchButton key={id} sessionId={id} stakeAmount={wager === undefined ? undefined : (wager?.stakeAmount ?? null)} />
       ) : null}
       <Button label="Home" onPress={() => router.replace('/')} />
     </Screen>
