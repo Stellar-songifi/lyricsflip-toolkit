@@ -16,6 +16,10 @@ export interface AppConfig {
    */
   roundsPerSession: number;
   /**
+   * Maximum XP a player can earn from a single solo (single-player) session.
+   * `SOLO_XP_CAP`, default 100. Head-to-head play is not capped.
+   */
+  soloXpCap: number;
    * Seconds a player has to answer each card before the round closes.
    * `ROUND_SECONDS`, default 20. A session can override it via
    * `CreateSessionOptions.roundSeconds`.
@@ -188,6 +192,10 @@ export default (): AppConfig => {
     throw new Error(`ROUNDS_PER_SESSION must be a positive integer, got "${rawRounds}"`);
   }
 
+  const rawSoloXpCap = process.env.SOLO_XP_CAP ?? '100';
+  const soloXpCap = Number(rawSoloXpCap);
+  if (!Number.isFinite(soloXpCap) || soloXpCap < 0) {
+    throw new Error(`SOLO_XP_CAP must be a non-negative number, got "${rawSoloXpCap}"`);
   const rawRoundSeconds = process.env.ROUND_SECONDS ?? '20';
   const roundSeconds = Number(rawRoundSeconds);
   if (!Number.isInteger(roundSeconds) || roundSeconds < 1) {
@@ -209,6 +217,7 @@ export default (): AppConfig => {
     port: env.PORT ?? 3001,
     nodeEnv,
     roundsPerSession,
+    soloXpCap,
     roundSeconds,
     corsOrigin,
     swaggerEnabled,

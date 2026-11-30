@@ -30,6 +30,10 @@ export interface PublicLyric {
 export interface GuessResult {
   outcome: GuessOutcome;
   pointsAwarded: number;
+  /** XP actually credited after any solo cap; may be less than `pointsAwarded`. */
+  xpAwarded: number;
+  /** True when the solo XP cap reduced (or zeroed) this guess's XP. */
+  capHit: boolean;
   streak: number;
   nextLyric: PublicLyric | null;
   sessionStatus: GameSessionStatus;
@@ -395,7 +399,17 @@ export class GameService {
         session.currentStreak[userId] = 0;
       }
 
-      session.scores[userId] = (session.scores[userId] ?? 0) + finalPoints;
+      // Solo play is capped per session so grinding a single-player loop can't
+      // run away with the leaderboard. Head-to-head is uncapped. The game score
+      // still reflects the full points; only the XP credited is capped.
+      const alreadyAwarded = session.scores[userId] ?? 0;
+      const isSolo = session.mode === GameMode.SOLO;
+      const cap = this.configService.get('soloXpCap', { infer: true });
+      const remaining = isSolo ? Math.max(0, cap - alreadyAwarded) : finalPoints;
+      const xpAward = isSolo ? Math.min(finalPoints, remaining) : finalPoints;
+      const capHit = isSolo && xpAward < finalPoints;
+
+      session.scores[userId] = alreadyAwarded + finalPoints;
 
       // Record this player's answer for the current round. The round only
       // advances once every player in the session has answered.
@@ -482,6 +496,12 @@ export class GameService {
         nextLyric = toPublicLyric(next);
       }
 
+      return { session, finalOutcome, finalPoints, xpAward, capHit, nextLyric, justFinished };
+    });
+
+    const { session, finalOutcome, finalPoints, xpAward, capHit, nextLyric, justFinished } = locked;
+
+    await this.usersService.awardXp(userId, xpAward, finalOutcome !== GuessOutcome.MISS);
       await manager.save(session);
 
       return {
@@ -549,6 +569,9 @@ export class GameService {
       streak,
       outcome: finalOutcome,
       pointsAwarded: finalPoints,
+      xpAwarded: xpAward,
+      capHit,
+      streak: session.currentStreak[userId] ?? 0,
       streak: session.currentStreak[scoredUserId] ?? 0,
       nextLyric,
       sessionStatus: session.status,
