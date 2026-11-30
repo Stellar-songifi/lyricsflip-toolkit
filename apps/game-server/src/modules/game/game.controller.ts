@@ -1,9 +1,11 @@
-import { BadRequestException, Body, Controller, Get, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import { GameService } from './game.service';
 import { CreateSessionDto } from './dto/create-session.dto';
 import { SubmitGuessDto } from './dto/submit-guess.dto';
-import { GameSessionResponseDto } from './dto/game-session.dto';
+import { GameSessionResponseDto, OpenRoomResponseDto } from './dto/game-session.dto';
+import { GameSessionResponseDto, MatchHistoryEntryDto } from './dto/game-session.dto';
+import { HistoryQueryDto } from './dto/history-query.dto';
 import { GameMode } from './entities/game-session.entity';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUserId } from '../auth/decorators/current-user.decorator';
@@ -29,6 +31,7 @@ export class GameController {
       genre: dto.genre,
       decade: dto.decade,
     });
+    return this.gameService.createSession(userId, dto.mode, { maxPlayers: dto.maxPlayers });
   }
 
   @Post('sessions/:id/join')
@@ -37,11 +40,26 @@ export class GameController {
     return this.gameService.joinSession(id, userId);
   }
 
+  /** Closes a room's lobby and starts play. Host only. */
+  @Post('sessions/:id/start')
+  @ApiOkResponse({ type: GameSessionResponseDto })
+  startRoom(@Param('id', ParseUUIDPipe) id: string, @CurrentUserId() userId: string) {
+    return this.gameService.startRoom(id, userId);
+  }
+
+  /** Rooms waiting in their lobby with a free seat, newest first. */
+  @Get('rooms')
+  @ApiOkResponse({ type: [OpenRoomResponseDto] })
+  listRooms() {
+    return this.gameService.listOpenRooms();
+  }
+
   /** Past matches for the signed-in player (issue #126). */
+  /** The signed-in player's finished and cancelled sessions, newest first. */
   @Get('history')
-  @ApiOkResponse({ type: [GameSessionResponseDto] })
-  history(@CurrentUserId() userId: string) {
-    return this.gameService.historyForUser(userId);
+  @ApiOkResponse({ type: [MatchHistoryEntryDto] })
+  history(@CurrentUserId() userId: string, @Query() query: HistoryQueryDto) {
+    return this.gameService.historyForUser(userId, query);
   }
 
   @Get('sessions/:id')

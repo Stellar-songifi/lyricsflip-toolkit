@@ -1,8 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Keypair } from '@stellar/stellar-sdk';
 import { API_TIMEOUT_MS, API_URL, FRIENDBOT_URL } from './config';
-import { createApi, type Api, type User } from './api';
-import { API_TIMEOUT_MS, API_URL } from './config';
 import { createApi, type Api, type ApiError, type User } from './api';
 import { captureException } from './errors';
 import { secureStore } from './secure-store';
@@ -40,9 +38,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     onlineRef.current = online;
   }, [online]);
 
-  const signOut = useCallback(async () => {
+  const clearSession = useCallback(async () => {
     token.current = null;
-    await secureStore.set(TOKEN_KEY, '');
+    await secureStore.delete(TOKEN_KEY);
     setUser(null);
     // Gate in app/_layout.tsx sends a null user to /sign-in.
   }, []);
@@ -54,9 +52,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         reportError: (error: ApiError) => captureException(error),
         // A 401 means the JWT is gone: drop it so the player is signed out and
         // routed back to sign-in instead of retrying a dead token on every call.
-        onUnauthorized: () => void signOut(),
+        onUnauthorized: () => void clearSession(),
       }),
-    [signOut],
+    [clearSession],
   );
 
   const refreshUser = useCallback(async () => {
@@ -102,10 +100,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       await api.push.unregister(pushToken).catch(() => undefined);
       await secureStore.delete(PUSH_TOKEN_KEY);
     }
-    token.current = null;
-    await secureStore.delete(TOKEN_KEY);
-    setUser(null);
-  }, [api]);
+    await clearSession();
+  }, [api, clearSession]);
 
   const value = useMemo(
     () => ({ api, user, wallet, ready, signIn, signOut, refreshUser }),

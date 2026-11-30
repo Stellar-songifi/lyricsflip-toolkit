@@ -70,6 +70,75 @@ export class WagerDto {
   updatedAt: Date;
 }
 
+/** One page of `GET /wagers`. */
+export class WagerPageDto {
+  @ApiProperty({ type: WagerDto, isArray: true, description: 'Newest first.' })
+  items: WagerDto[];
+
+  @ApiProperty({ nullable: true, type: String, description: 'Pass as `cursor` for the next page.' })
+  nextCursor: string | null;
+}
+
+export class PotStateDto {
+  @ApiProperty()
+  playerA: string;
+
+  @ApiProperty()
+  playerB: string;
+
+  @ApiProperty()
+  stakeAmount: string;
+
+  @ApiProperty()
+  playerAStaked: boolean;
+
+  @ApiProperty()
+  playerBStaked: boolean;
+
+  @ApiProperty({ enum: ['open', 'staked', 'resolved', 'refunded'] })
+  status: string;
+
+  @ApiProperty()
+  deadlineLedger: number;
+}
+
+export class FailedWagerDto {
+  @ApiProperty({ type: WagerDto })
+  wager: WagerDto;
+
+  @ApiProperty({ type: PotStateDto, nullable: true })
+  pot: PotStateDto | null;
+
+  @ApiPropertyOptional({ description: 'Set when the pot could not be read.' })
+  potError?: string;
+}
+
+export class WagerAuditDto {
+  @ApiProperty({ format: 'uuid' })
+  id: string;
+
+  @ApiProperty({ format: 'uuid' })
+  wagerId: string;
+
+  @ApiProperty()
+  operatorId: string;
+
+  @ApiProperty({ enum: ['retry_settlement', 'force_refund', 'mark_resolved'] })
+  action: string;
+
+  @ApiProperty({ enum: ['applied', 'refused'] })
+  outcome: string;
+
+  @ApiProperty()
+  reason: string;
+
+  @ApiProperty({ type: Object })
+  details: Record<string, unknown>;
+
+  @ApiProperty({ type: String, format: 'date-time' })
+  createdAt: Date;
+}
+
 /** A stake transaction for the player's wallet to sign. */
 export class UnsignedStakeDto {
   @ApiProperty({ description: 'Base64 transaction envelope XDR.' })

@@ -19,6 +19,9 @@ export class GameSessionResponseDto {
   @ApiProperty({ type: [String], format: 'uuid' })
   playerIds: string[];
 
+  @ApiProperty({ type: Number, nullable: true, description: 'Seats in a room; null otherwise.' })
+  maxPlayers: number | null;
+
   @ApiProperty({ nullable: true, format: 'uuid' })
   currentLyricId: string | null;
 
@@ -63,4 +66,35 @@ export class GameSessionResponseDto {
 
   @ApiProperty({ type: String, format: 'date-time' })
   updatedAt: Date;
+}
+
+/** A room in its lobby with a free seat, as `GET /game/rooms` lists it. */
+export class OpenRoomResponseDto {
+  @ApiProperty({ format: 'uuid' })
+  id: string;
+
+  @ApiProperty({ format: 'uuid' })
+  hostUserId: string;
+
+  @ApiProperty()
+  hostUsername: string;
+
+  @ApiProperty({ example: 2 })
+  playerCount: number;
+
+  @ApiProperty({ example: 8 })
+  maxPlayers: number;
+
+  @ApiProperty({ type: String, format: 'date-time' })
+  createdAt: Date;
+/** A past session as `GET /game/history` returns it. */
+export class MatchHistoryEntryDto extends GameSessionResponseDto {
+  @ApiProperty({
+    enum: ['win', 'loss', 'draw', 'completed', 'cancelled'],
+    description: "The caller's outcome. `completed` is a finished session with no opponent.",
+  })
+  result: string;
+
+  @ApiProperty({ description: "The caller's points.", example: 120 })
+  score: number;
 }

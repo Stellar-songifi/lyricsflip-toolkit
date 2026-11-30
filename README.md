@@ -161,7 +161,17 @@ docker compose --profile stellar up -d
 This serves the local Stellar RPC on `http://localhost:8000/soroban/rpc` and Horizon on
 `http://localhost:8000`, which is what `npm run test:integration -w @lyricsflip-toolkit/server`
 expects. Stop everything with `docker compose down` (add `-v` to drop the Postgres volume).
-=======
+
+### Use the toolkit in your own game
+
+```bash
+npm install @lyricsflip-toolkit/sdk                                     # clients and wallets
+npm install @lyricsflip-toolkit/server @nestjs/common @nestjs/core \
+  @nestjs/typeorm typeorm reflect-metadata @stellar/stellar-sdk         # NestJS game servers
+```
+
+See the [server](packages/server/README.md) and [SDK](packages/sdk/README.md) docs. Releases and
+changelogs are managed with [changesets](.changeset/README.md).
 
 ### Clone and build
 
@@ -243,6 +253,7 @@ See [`docs/alternatives.md`](docs/alternatives.md).
 
 ## Docs
 
+- [SDK API reference](packages/sdk/docs/api/README.md): generated from the source of `packages/sdk`.
 - [`docs/architecture.md`](docs/architecture.md) — components and the wager lifecycle
 - [`docs/integration-guide.md`](docs/integration-guide.md) — add stakes to your own game
 - [`docs/threat-model.md`](docs/threat-model.md) — trust assumptions and attack scenarios

@@ -60,6 +60,14 @@ export class User {
   @Exclude()
   @Column({ default: 0 })
   tokenVersion: number;
+  @Column({ default: 0 })
+  dailyStreak: number;
+
+  @Column({ default: 0 })
+  longestDailyStreak: number;
+
+  @Column({ type: 'date', nullable: true })
+  lastDailyCompletedDate: string | null;
 
   @Exclude()
   @Column({ type: 'timestamp', nullable: true })

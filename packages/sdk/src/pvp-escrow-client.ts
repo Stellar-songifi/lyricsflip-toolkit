@@ -10,7 +10,8 @@ import {
 } from '@stellar/stellar-sdk';
 import { Stroops, toBigInt } from './amount';
 import { hexToBytes } from './bytes';
-import { SimulationError, SorobanRpc, Submission } from './soroban-rpc';
+import type { PvpEscrowEvent } from './events';
+import { Logger, SimulationError, SorobanRpc, Submission } from './soroban-rpc';
 
 /** Mirrors the contract's `PotStatus` (`#[repr(u32)]`: 0..3). */
 export type OnChainPotStatus = 'open' | 'staked' | 'resolved' | 'refunded';
@@ -78,6 +79,11 @@ export const PvpEscrowError = {
 
 const STATUSES: OnChainPotStatus[] = ['open', 'staked', 'resolved', 'refunded'];
 
+export interface InvokeOptions {
+  /** Decode the contract's events into `Submission.events`. */
+  events?: boolean;
+}
+
 /**
  * Typed client for `contracts/pvp-escrow`: one method per contract call.
  *
@@ -106,23 +112,37 @@ export class PvpEscrowClient {
       stakeAmount: Stroops;
       timeoutLedgers: number;
     },
+    options?: InvokeOptions,
   ): Promise<Submission> {
-    return this.invokeAsResolver(resolver, 'open_pot', [
-      potIdToScVal(params.potId),
-      addressToScVal(params.playerA),
-      addressToScVal(params.playerB),
-      addressToScVal(params.token),
-      nativeToScVal(toBigInt(params.stakeAmount), { type: 'i128' }),
-      nativeToScVal(params.timeoutLedgers, { type: 'u32' }),
-    ]);
+    return this.invokeAsResolver(
+      resolver,
+      'open_pot',
+      [
+        potIdToScVal(params.potId),
+        addressToScVal(params.playerA),
+        addressToScVal(params.playerB),
+        addressToScVal(params.token),
+        nativeToScVal(toBigInt(params.stakeAmount), { type: 'i128' }),
+        nativeToScVal(params.timeoutLedgers, { type: 'u32' }),
+      ],
+      options,
+    );
   }
 
-  resolve(resolver: Keypair, potId: string, winner: string): Promise<Submission> {
-    return this.invokeAsResolver(resolver, 'resolve', [potIdToScVal(potId), addressToScVal(winner)]);
+  resolve(resolver: Keypair, potId: string, winner: string, options?: InvokeOptions): Promise<Submission> {
+    return this.invokeAsResolver(resolver, 'resolve', [potIdToScVal(potId), addressToScVal(winner)], options);
   }
 
-  refund(resolver: Keypair, potId: string): Promise<Submission> {
-    return this.invokeAsResolver(resolver, 'refund', [potIdToScVal(potId)]);
+  refund(resolver: Keypair, potId: string, options?: InvokeOptions): Promise<Submission> {
+    return this.invokeAsResolver(resolver, 'refund', [potIdToScVal(potId)], options);
+  }
+
+  /**
+   * This contract's events in a transaction, given its hash or a
+   * `getTransaction` result. See `SorobanRpc.transactionEvents`.
+   */
+  getEvents(source: string | StellarRpc.Api.GetTransactionResponse): Promise<PvpEscrowEvent[]> {
+    return this.rpc.transactionEvents(source, this.contractId);
   }
 
   /**
@@ -159,6 +179,57 @@ export class PvpEscrowClient {
    * submitted, so a wallet can't smuggle in a different operation.
    */
   assertIsStake(transaction: Transaction, potId: string, player: string): void {
+    this.assertIsPlayerCall(transaction, 'stake', potId, player, (reason) => new InvalidStakeEnvelopeError(reason));
+  }
+
+  /** {@link assertIsStake}, for a `claim_refund(potId, player)` envelope. */
+  assertIsClaimRefund(transaction: Transaction, potId: string, player: string): void {
+    this.assertIsPlayerCall(
+      transaction,
+      'claim_refund',
+      potId,
+      player,
+      (reason) => new InvalidClaimRefundEnvelopeError(reason),
+    );
+  }
+
+  private assertIsPlayerCall(
+    transaction: Transaction,
+    method: 'stake' | 'claim_refund',
+    potId: string,
+    player: string,
+    error: (reason: string) => Error,
+  ): void {
+    const reject = (reason: string): never => {
+      throw error(reason);
+    };
+    const operations = transaction.operations ?? [];
+    if (operations.length !== 1) reject('it must contain exactly one operation');
+    const [operation] = operations;
+    if (operation.type !== 'invokeHostFunction') reject('it is not a contract invocation');
+    const func = (operation as Operation.InvokeHostFunction).func;
+    if (func.type !== 'hostFunctionTypeInvokeContract') {
+      return reject('it is not a contract call');
+    }
+    const call = func.invokeContract;
+    if (Address.fromScAddress(call.contractAddress).toString() !== this.contractId) {
+      reject('it calls a different contract');
+    }
+    if (call.functionName.toString() !== method) reject('it calls a different function');
+    const expected = [potIdToScVal(potId), addressToScVal(player)].map((a) => a.toXDR('base64'));
+    const actual = call.args.map((a: xdr.ScVal) => a.toXDR('base64'));
+    if (actual.length !== expected.length || actual.some((a: string, i: number) => a !== expected[i])) {
+      reject('it is for a different pot or player');
+    }
+  }
+
+  /**
+   * Throws unless `transaction` is exactly one `claim_refund(potId, player)`
+   * call on this contract. Run it on any envelope a client hands back before
+   * it is signed/submitted, so a wallet can't smuggle in a different operation
+   * (same pattern as {@link assertIsStake}, issue #118).
+   */
+  assertIsClaimRefund(transaction: Transaction, potId: string, player: string): void {
     const reject = (reason: string): never => {
       throw new InvalidStakeEnvelopeError(reason);
     };
@@ -174,7 +245,7 @@ export class PvpEscrowClient {
     if (Address.fromScAddress(call.contractAddress).toString() !== this.contractId) {
       reject('it calls a different contract');
     }
-    if (call.functionName.toString() !== 'stake') reject('it calls a different function');
+    if (call.functionName.toString() !== 'claim_refund') reject('it calls a different function');
     const expected = [potIdToScVal(potId), addressToScVal(player)].map((a) => a.toXDR('base64'));
     const actual = call.args.map((a: xdr.ScVal) => a.toXDR('base64'));
     if (actual.length !== expected.length || actual.some((a: string, i: number) => a !== expected[i])) {
@@ -212,7 +283,7 @@ export class PvpEscrowClient {
     }
     const unsigned = entries[0];
     const credentials = addressCredentials(unsigned) as xdr.SorobanAddressCredentials;
-    const latest = await this.rpc.server.getLatestLedger();
+    const latest = await this.rpc.withFailover((server) => server.getLatestLedger());
     const expirationLedger = latest.sequence + validForLedgers;
     // XDR values are immutable: rebuild the entry with the expiration set.
     const entry = new xdr.SorobanAuthorizationEntry({
@@ -288,7 +359,7 @@ export class PvpEscrowClient {
     relayer: string,
   ): Promise<Transaction> {
     this.assertIsStakeAuth(signedAuthEntry, potId, player);
-    const account = await this.rpc.server.getAccount(relayer);
+    const account = await this.rpc.withFailover((server) => server.getAccount(relayer));
     const transaction = new TransactionBuilder(account, {
       fee: '100',
       networkPassphrase: this.rpc.networkPassphrase,
@@ -303,9 +374,9 @@ export class PvpEscrowClient {
       )
       .setTimeout(60)
       .build();
-    const simulation = await this.rpc.server.simulateTransaction(transaction);
+    const simulation = await this.rpc.withFailover((server) => server.simulateTransaction(transaction));
     if (StellarRpc.Api.isSimulationError(simulation)) {
-      throw new SimulationError('stake', this.contractId, simulation.error);
+      throw new SimulationError('stake', this.contractId, simulation.error, simulation.events);
     }
     // Keeps the signed entry: assembly only adds simulated auth to operations
     // that carry none.
@@ -349,9 +420,16 @@ export class PvpEscrowClient {
    * Resolver calls go through `submitSequenced`, so concurrent settlements
    * from one process never collide on the resolver's sequence number (#59).
    */
-  private invokeAsResolver(resolver: Keypair, method: string, args: xdr.ScVal[]): Promise<Submission> {
-    return this.rpc.submitSequenced(resolver, (account) =>
-      this.rpc.buildInvocation(account, this.contractId, method, args),
+  private invokeAsResolver(
+    resolver: Keypair,
+    method: string,
+    args: xdr.ScVal[],
+    options: InvokeOptions = {},
+  ): Promise<Submission> {
+    return this.rpc.submitSequenced(
+      resolver,
+      (account) => this.rpc.buildInvocation(account, this.contractId, method, args),
+      { eventsFrom: options.events ? this.contractId : undefined },
     );
   }
 }
@@ -393,6 +471,13 @@ export class InvalidStakeEnvelopeError extends Error {
   }
 }
 
+export class InvalidClaimRefundEnvelopeError extends Error {
+  constructor(reason: string) {
+    super(`Transaction is not the refund claim issued for this wager: ${reason}`);
+    this.name = 'InvalidClaimRefundEnvelopeError';
+  }
+}
+
 /**
  * The contract keys pots by `BytesN<16>`: a UUID is exactly 16 bytes once
  * the dashes are gone, so no hashing or truncation is needed.
@@ -409,9 +494,20 @@ export function addressToScVal(address: string): xdr.ScVal {
   return new Address(address).toScVal();
 }
 
-/** True if `err` is a simulation failure carrying contract error `code`. */
-export function isContractError(err: unknown, code: number): boolean {
-  return err instanceof SimulationError && err.message.includes(`Error(Contract, #${code})`);
+/**
+ * True if `err` is a simulation failure carrying contract error `code`, as
+ * decoded from the simulation's diagnostic events. Only when there are none to
+ * decode does it match the error message instead, and it warns when it does.
+ */
+export function isContractError(err: unknown, code: number, logger: Logger = console): boolean {
+  if (!(err instanceof SimulationError)) return false;
+  if (err.contractErrorCode !== undefined) return err.contractErrorCode === code;
+  const matched = err.message.includes(`Error(Contract, #${code})`);
+  logger.warn(
+    `isContractError: no structured error data, fell back to matching the message ` +
+      `for contract error #${code} (matched: ${matched}): ${err.message.split('\n')[0]}`,
+  );
+  return matched;
 }
 
 function decodeStatus(value: unknown): OnChainPotStatus {

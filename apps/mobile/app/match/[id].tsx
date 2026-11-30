@@ -9,6 +9,13 @@ import { usePlaySession } from '../../src/hooks/usePlaySession';
 import type { Wager } from '../../src/lib/api';
 import { useSession } from '../../src/lib/session';
 import { signEnvelope } from '../../src/lib/wallet';
+import {
+  claimRefund,
+  getPotSnapshot,
+  getStakeTokenBalance,
+  hasEnoughStake,
+} from '../../src/lib/escrow';
+import { getTestTokens } from '../../src/lib/test-tokens';
 
 /** Returns a human-readable countdown string from now until `deadline`, or null once expired. */
 function useCountdown(deadline: string | null | undefined): string | null {
@@ -56,12 +63,17 @@ export default function Match() {
   const [stakeError, setStakeError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const cancelledRef = useRef(false);
+  // Escrow escape-hatch state (issues #118, #119).
+  const [pastDeadline, setPastDeadline] = useState(false);
+  const [stakeBalance, setStakeBalance] = useState<bigint | null>(null);
+  const [claiming, setClaiming] = useState(false);
+  const [claimError, setClaimError] = useState<string | null>(null);
+  const [toppingUp, setToppingUp] = useState(false);
 
   const countdown = useCountdown(wager?.expiresAt);
 
   const loadWager = useCallback(async () => {
-    const res = await api.wagers.list().catch(() => [] as Wager[]);
-    setWager(res.find((w) => w.matchId === id) ?? null);
+    setWager(await api.wagers.forMatch(id).catch(() => null));
   }, [api, id]);
 
   useEffect(() => {
@@ -71,12 +83,44 @@ export default function Match() {
     return () => clearInterval(timer);
   }, [loadWager, session?.status]);
 
+  // Read the on-chain pot + stake-token balance straight from Soroban RPC so
+  // the reclaim/insufficient states work even if the game server is down.
+  useEffect(() => {
+    if (!wager || !wallet || !user) return;
+    if (session?.status !== 'waiting' && session?.status !== 'cancelled') return;
+    let active = true;
+    void (async () => {
+      try {
+        const snapshot = await getPotSnapshot(api, wager.id);
+        if (!active) return;
+        setPastDeadline(snapshot.pastDeadline);
+      } catch {
+        // Escrow not configured or RPC unreachable: leave reclaim UI hidden.
+      }
+      try {
+        const balance = await getStakeTokenBalance(api, wallet.publicKey());
+        if (active) setStakeBalance(balance);
+      } catch {
+        // Balance is best-effort; the stake path still surfaces on-chain errors.
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [api, wager, wallet, user, session?.status]);
+
   useEffect(() => {
     if (session?.status === 'finished') router.replace(`/results/${id}`);
   }, [session?.status, id, router]);
 
   const iAmA = wager && user ? wager.playerAId === user.id : false;
   const iStaked = wager ? Boolean(iAmA ? wager.playerAStakedAt : wager.playerBStakedAt) : false;
+  const stakeAmount = wager ? BigInt(wager.stakeAmount) : null;
+  const insufficient =
+    !iStaked &&
+    stakeBalance !== null &&
+    stakeAmount !== null &&
+    !hasEnoughStake(stakeBalance, stakeAmount);
 
   async function stake() {
     if (!wager || !wallet) return;
@@ -92,6 +136,40 @@ export default function Match() {
       setStakeError((err as Error).message);
     } finally {
       setStaking(false);
+    }
+  }
+
+  // Issue #118: reclaim a staked pot past its deadline, directly via Soroban RPC.
+  async function reclaim() {
+    if (!wager || !wallet) return;
+    setClaiming(true);
+    setClaimError(null);
+    try {
+      const result = await claimRefund(api, wallet, wager.id);
+      if (result.status === 'failed') {
+        setClaimError(result.error ?? 'Reclaim failed. Please try again.');
+      } else {
+        await loadWager();
+      }
+    } catch (err) {
+      setClaimError((err as Error).message);
+    } finally {
+      setClaiming(false);
+    }
+  }
+
+  // Issue #119: top up via the testnet faucet when the stake balance is short.
+  async function topUp() {
+    if (!wallet) return;
+    setToppingUp(true);
+    setStakeError(null);
+    try {
+      await getTestTokens(api, wallet);
+      setStakeBalance(await getStakeTokenBalance(api, wallet.publicKey()));
+    } catch (err) {
+      setStakeError((err as Error).message);
+    } finally {
+      setToppingUp(false);
     }
   }
 
@@ -139,6 +217,19 @@ export default function Match() {
         ) : iStaked ? (
           <>
             <Body muted>You're in. Waiting for your opponent's stake…</Body>
+            {pastDeadline ? (
+              <>
+                <Body muted>
+                  The pot's deadline has passed. You can reclaim your stake now.
+                </Body>
+                <Button
+                  label="Reclaim my stake"
+                  onPress={reclaim}
+                  busy={claiming}
+                  disabled={claiming}
+                />
+              </>
+            ) : null}
             {wager ? (
               <Button
                 label="Cancel wager"
@@ -150,7 +241,21 @@ export default function Match() {
           </>
         ) : (
           <>
-            <Button label="Stake and ready up" onPress={stake} busy={staking} disabled={!wager} />
+            {insufficient && stakeAmount !== null ? (
+              <Body muted>
+                You need {fromStroops((stakeAmount - (stakeBalance ?? 0n)).toString())} more test
+                tokens to stake.
+              </Body>
+            ) : null}
+            {insufficient ? (
+              <Button label="Get test tokens" onPress={topUp} busy={toppingUp} disabled={toppingUp} />
+            ) : null}
+            <Button
+              label="Stake and ready up"
+              onPress={stake}
+              busy={staking}
+              disabled={!wager || insufficient}
+            />
             {wager ? (
               <Button
                 label="Cancel wager"
@@ -161,7 +266,7 @@ export default function Match() {
             ) : null}
           </>
         )}
-        <ErrorText>{stakeError}</ErrorText>
+        <ErrorText>{claimError ?? stakeError}</ErrorText>
       </Screen>
     );
   }
@@ -169,7 +274,7 @@ export default function Match() {
   const [a, b] = session?.playerIds ?? [];
   return (
     <Screen>
-      <Title>Round {session?.currentRound ?? '–'} / 10</Title>
+      <Title>Round {session?.currentRound ?? '–'} / {session?.totalRounds ?? '–'}</Title>
       <Body muted>
         You {session && user ? (session.scores[user.id] ?? 0) : 0} · Opponent{' '}
         {session && user ? (session.scores[user.id === a ? b : a] ?? 0) : 0}

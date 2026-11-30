@@ -144,3 +144,162 @@ describe('challenges schema', () => {
     expect(onCode?.unique).toBe(true);
   });
 });
+
+describe('ChallengesService rematch (#90)', () => {
+  function rematchSetup(stakeAmount: string | null, status = 'finished') {
+    const rows: Array<Record<string, any>> = [{ gameSessionId: 'session', stakeAmount }];
+    const repo = {
+      create: jest.fn((input: Record<string, unknown>) => ({ ...input })),
+      save: jest.fn(async (row: Record<string, unknown>) => {
+        if (!rows.includes(row)) rows.push(row);
+        return row;
+      }),
+      findOne: jest.fn(
+        async ({ where }: { where: Record<string, unknown> }) =>
+          rows.find((row) =>
+            where.rematchOfSessionId
+              ? row.rematchOfSessionId === where.rematchOfSessionId && row.status !== 'expired'
+              : row.gameSessionId === where.gameSessionId,
+          ) ?? null,
+      ),
+    };
+    const games = {
+      requireParticipant: jest.fn(async () => ({
+        mode: 'head_to_head',
+        status,
+        playerIds: ['alice', 'bob'],
+      })),
+    };
+    const wallets = { getAddress: jest.fn(async () => 'GADDRESS') };
+    const users = { findById: jest.fn(async (id: string) => ({ id, username: id })) };
+    const notifications = { push: jest.fn(async () => undefined) };
+    const service = new ChallengesService(
+      repo as never,
+      games as never,
+      {} as never,
+      wallets as never,
+      users as never,
+      notifications as never,
+    );
+    return { service, repo, rows, notifications };
+  }
+
+  it('challenges the previous opponent at the same stake', async () => {
+    const { service, rows, notifications } = rematchSetup('50000000');
+
+    const summary = await service.rematch('session', 'bob');
+
+    expect(summary).toMatchObject({ hostUserId: 'bob', stakeAmount: '50000000', status: 'pending' });
+    expect(rows[1]).toMatchObject({ invitedUserId: 'alice', rematchOfSessionId: 'session' });
+    expect(notifications.push).toHaveBeenCalledWith(
+      'alice',
+      'challenge.invite',
+      expect.stringContaining('rematch'),
+      expect.objectContaining({ code: summary.code }),
+    );
+  });
+
+  it('gives the second player the same challenge instead of a rival one', async () => {
+    const { service, repo, notifications } = rematchSetup(null);
+
+    const first = await service.rematch('session', 'alice');
+    const second = await service.rematch('session', 'bob');
+
+    expect(second.code).toBe(first.code);
+    expect(repo.save).toHaveBeenCalledTimes(1);
+    expect(notifications.push).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns the winner when both players insert at once', async () => {
+    const { service, repo, rows } = rematchSetup(null);
+    repo.save.mockImplementationOnce(async () => {
+      rows.push({ code: 'WINNER', rematchOfSessionId: 'session', status: 'pending', expiresAt: new Date(Date.now() + 60_000) });
+      throw Object.assign(new Error('duplicate'), {
+        driverError: { code: '23505', constraint: 'UQ_challenges_live_rematch' },
+      });
+    });
+
+    await expect(service.rematch('session', 'alice')).resolves.toMatchObject({ code: 'WINNER' });
+    expect(repo.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a match that has not finished', async () => {
+    const { service } = rematchSetup(null, 'active');
+    await expect(service.rematch('session', 'alice')).rejects.toThrow(/finished/);
+import { ForbiddenException } from '@nestjs/common';
+
+function pendingChallenge(overrides: Partial<Challenge> = {}): Challenge {
+  return {
+    id: 'c1',
+    code: 'ABC123',
+    hostUserId: 'host',
+    invitedUserId: null,
+    stakeAmount: null,
+    status: ChallengeStatus.PENDING,
+    gameSessionId: null,
+    wagerId: null,
+    expiresAt: new Date(Date.now() + 60_000),
+    createdAt: new Date(),
+    ...overrides,
+  } as Challenge;
+}
+
+function setupCancel(challenge: Challenge) {
+  const repo = {
+    findOne: jest.fn(async () => challenge),
+    update: jest.fn(async () => ({ affected: 1 })),
+  };
+  const users = {
+    findById: jest.fn(async () => ({ id: challenge.hostUserId, username: 'hostie' })),
+    findByUsername: jest.fn(async () => null),
+  };
+  const notifications = { push: jest.fn(async () => undefined) };
+  const service = new ChallengesService(
+    repo as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    users as never,
+    notifications as never,
+  );
+  return { service, repo, users, notifications };
+}
+
+describe('ChallengesService cancel (issue #105)', () => {
+  it('lets the host cancel a pending challenge', async () => {
+    const { service, repo } = setupCancel(pendingChallenge());
+
+    const summary = await service.cancel('ABC123', 'host');
+
+    expect(summary.status).toBe(ChallengeStatus.CANCELLED);
+    expect(repo.update).toHaveBeenCalledWith(
+      { id: 'c1', status: ChallengeStatus.PENDING },
+      { status: ChallengeStatus.CANCELLED },
+    );
+  });
+
+  it('rejects a non-host cancel with 403', async () => {
+    const { service } = setupCancel(pendingChallenge());
+
+    await expect(service.cancel('ABC123', 'intruder')).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('notifies the invited player when the host cancels', async () => {
+    const { service, notifications } = setupCancel(pendingChallenge({ invitedUserId: 'friend' }));
+
+    await service.cancel('ABC123', 'host');
+
+    expect(notifications.push).toHaveBeenCalledWith(
+      'friend',
+      'challenge.cancel',
+      expect.stringContaining('cancelled'),
+      expect.objectContaining({ code: 'ABC123' }),
+    );
+  });
+
+  it('makes a later accept fail with a clear cancelled message', async () => {
+    const { service } = setupCancel(pendingChallenge({ status: ChallengeStatus.CANCELLED }));
+
+    await expect(service.accept('ABC123', 'joiner')).rejects.toThrow(/cancelled/);
+  });
+});

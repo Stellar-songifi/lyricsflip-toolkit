@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Share } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Body, Button, ErrorText, Screen, Title } from '../../src/components/ui';
@@ -11,8 +11,10 @@ import { useSession } from '../../src/lib/session';
 export default function Play() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const { user, refreshUser } = useSession();
-  const { session, lyric, outcome, streak, error, guess } = usePlaySession(id);
+  const { api, user, refreshUser } = useSession();
+  const [startError, setStartError] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
+  const { session, lyric, outcome, streak, error, guess, refresh } = usePlaySession(id);
 
   useEffect(() => {
     if (session?.status === 'finished') {
@@ -23,10 +25,42 @@ export default function Play() {
 
   const myScore = user && session ? (session.scores[user.id] ?? 0) : 0;
 
+  async function start() {
+    setStarting(true);
+    setStartError(null);
+    try {
+      await api.game.start(id);
+      await refresh();
+    } catch (err) {
+      setStartError((err as Error).message);
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  if (session?.mode === 'room' && session.status === 'waiting') {
+    const isHost = session.playerIds[0] === user?.id;
+    return (
+      <Screen>
+        <Title>Lobby</Title>
+        <Body>
+          {session.playerIds.length} / {session.maxPlayers} players
+        </Body>
+        {isHost ? (
+          <Button label="Start game" onPress={start} busy={starting} />
+        ) : (
+          <Body muted>Waiting for the host to start…</Body>
+        )}
+        <Button label="Share room id" variant="secondary" onPress={() => void Share.share({ message: session.id })} />
+        <ErrorText>{startError ?? error}</ErrorText>
+      </Screen>
+    );
+  }
+
   return (
     <Screen>
       <Title>
-        Round {session?.currentRound ?? '–'} / 10
+        Round {session?.currentRound ?? '–'} / {session?.totalRounds ?? '–'}
       </Title>
       <Body muted>
         {myScore} points{streak > 1 ? ` · streak ${streak}` : ''}
