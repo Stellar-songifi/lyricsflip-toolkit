@@ -14,6 +14,8 @@ export interface PushMessage {
 export interface PushTicket {
   token: string;
   ok: boolean;
+  /** Expo receipt id used to fetch delivery status later. */
+  receiptId?: string;
   /** `DeviceNotRegistered` means the token is dead and should be forgotten. */
   error?: string;
 }
@@ -21,6 +23,9 @@ export interface PushTicket {
 /** Sends pushes. Swappable so tests and local runs never reach Expo. */
 export abstract class PushTransport {
   abstract send(messages: PushMessage[]): Promise<PushTicket[]>;
+  async getReceipts(receiptIds: string[]): Promise<Array<{ id: string; status: string; details?: { error?: string } }>> {
+    return receiptIds.map((id) => ({ id, status: 'ok' }));
+  }
 }
 
 /** Delivers through Expo's push service (no credentials needed for Expo push tokens). */
@@ -30,6 +35,29 @@ export class ExpoPushTransport extends PushTransport {
 
   constructor(private readonly accessToken?: string) {
     super();
+  }
+
+  async getReceipts(receiptIds: string[]): Promise<Array<{ id: string; status: string; details?: { error?: string } }>> {
+    if (receiptIds.length === 0) return [];
+    const out: Array<{ id: string; status: string; details?: { error?: string } }> = [];
+    for (let i = 0; i < receiptIds.length; i += BATCH) {
+      const batch = receiptIds.slice(i, i + BATCH);
+      try {
+        const res = await fetch('https://exp.host/--/api/v2/push/getReceipts', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ ids: batch }),
+        });
+        const json = (await res.json()) as { data?: Record<string, { status: string; details?: { error?: string } }> };
+        for (const id of batch) {
+          const r = json.data?.[id];
+          out.push({ id, status: r?.status ?? 'error', details: r?.details });
+        }
+      } catch {
+        batch.forEach((id) => out.push({ id, status: 'error' }));
+      }
+    }
+    return out;
   }
 
   async send(messages: PushMessage[]): Promise<PushTicket[]> {
@@ -46,10 +74,10 @@ export class ExpoPushTransport extends PushTransport {
           },
           body: JSON.stringify(batch.map((m) => ({ ...m, sound: 'default' }))),
         });
-        const json = (await res.json()) as { data?: Array<{ status: string; details?: { error?: string } }> };
+        const json = (await res.json()) as { data?: Array<{ status: string; id?: string; details?: { error?: string } }> };
         batch.forEach((m, idx) => {
           const t = json.data?.[idx];
-          tickets.push({ token: m.to, ok: t?.status === 'ok', error: t?.details?.error });
+          tickets.push({ token: m.to, ok: t?.status === 'ok', receiptId: t?.id, error: t?.details?.error });
         });
       } catch (err) {
         this.logger.warn(`Expo push failed: ${(err as Error).message}`);
@@ -63,6 +91,29 @@ export class ExpoPushTransport extends PushTransport {
 /** Records messages instead of sending them. Used when push is disabled. */
 export class RecordingPushTransport extends PushTransport {
   readonly sent: PushMessage[] = [];
+
+  async getReceipts(receiptIds: string[]): Promise<Array<{ id: string; status: string; details?: { error?: string } }>> {
+    if (receiptIds.length === 0) return [];
+    const out: Array<{ id: string; status: string; details?: { error?: string } }> = [];
+    for (let i = 0; i < receiptIds.length; i += BATCH) {
+      const batch = receiptIds.slice(i, i + BATCH);
+      try {
+        const res = await fetch('https://exp.host/--/api/v2/push/getReceipts', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ ids: batch }),
+        });
+        const json = (await res.json()) as { data?: Record<string, { status: string; details?: { error?: string } }> };
+        for (const id of batch) {
+          const r = json.data?.[id];
+          out.push({ id, status: r?.status ?? 'error', details: r?.details });
+        }
+      } catch {
+        batch.forEach((id) => out.push({ id, status: 'error' }));
+      }
+    }
+    return out;
+  }
 
   async send(messages: PushMessage[]): Promise<PushTicket[]> {
     this.sent.push(...messages);
