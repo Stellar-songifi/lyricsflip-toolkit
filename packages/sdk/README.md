@@ -3,7 +3,11 @@
 TypeScript client for the [`pvp-escrow`](../../contracts/pvp-escrow) Soroban contract, plus amount
 helpers that keep stakes as stroop strings and never floats. It runs in Node (22.12+) and React Native.
 
-> Package name is a placeholder; nothing is published to npm. Use it from this workspace.
+## Install
+
+```bash
+npm install @lyricsflip-toolkit/sdk
+```
 
 **[API reference](docs/api/README.md)**: every public class, function and type, generated from
 the source with TypeDoc. Regenerate it with `npm run docs -w @lyricsflip-toolkit/sdk` and commit
@@ -14,12 +18,14 @@ the result; CI fails on TypeDoc warnings or a stale copy.
 | Export | What it does |
 |---|---|
 | `PvpEscrowClient` | One method per contract call. `openPot` (which takes the pot's stake `token`), `resolve` and `refund` sign with the resolver key and submit. `buildStake` and `buildClaimRefund` return a prepared transaction for a player's wallet to sign. |
-| `PvpEscrowClient#assertIsStake` | Throws unless a signed envelope is exactly `stake(potId, player)` on this contract. Run it on anything a client sends back. |
+| `PvpEscrowClient#assertIsStake` / `assertIsClaimRefund` | Throws unless a signed envelope is exactly `stake(potId, player)` (or `claim_refund(potId, player)`) on this contract. Run it on anything a client sends back. |
 | `PvpEscrowClient#getPot` / `getConfig` | Read contract state (free simulations). `getPot` returns `null` for an unknown pot. |
 | `SorobanRpc` | Builds, simulates, submits and polls. Every submission ends as `confirmed`, `pending` (outcome unknown: reconcile, don't retry blindly) or `failed` (definitely changed nothing). |
 | `toStroops`, `fromStroops`, `assertPositiveStroops`, ... | Amounts as decimal strings of base units (1 token = 10,000,000 stroops). They throw `InvalidAmountError` on floats, too many decimals, or values outside i128. |
 | `potIdToScVal` | Encodes a UUID as the contract's 16-byte pot key. |
 | `PvpEscrowError` | The contract's error codes, for use with `isContractError(err, code)`. |
+| `isContractError` | Matches a failed simulation against a contract error code, decoded from its diagnostic events. If there are none, it matches the message and logs a warning. |
+| `decodePvpEscrowEvents`, `PvpEscrowClient#getEvents` | Typed `PotOpened`, `Staked`, `Resolved`, `Refunded`, `Claimed` and `RoleChanged` events from a `getTransaction` result or a transaction hash. |
 
 ## `SorobanRpc` options
 
@@ -33,6 +39,26 @@ the result; CI fails on TypeDoc warnings or a stale copy.
 | **`httpTimeoutMs`** | **`15_000`** | **Per-request HTTP timeout, in milliseconds. `0` disables it.** |
 | `pollAttempts` | `30` | Polls (about one per second) before a submission is called `pending`. Override per call: `submit(tx, 90)`, `waitFor(hash, 90)`. |
 | `tryAgainAttempts` | `5` | Resubmissions when the network queue is full. |
+| `logger` | `console` | Receives the SDK's warnings. |
+| `onFeeFallback` | — | Called before building with a fallback inclusion fee. Throw to abort. |
+
+## Inclusion fee fallback
+
+The inclusion fee is the p90 of recent Soroban fees. If `getFeeStats` fails or reports a
+non-positive p90, `SorobanRpc` logs a warning and uses the last good p90, or the 100-stroop minimum
+if it never had one. The resulting `Submission` carries `feeFallback`. To retry later instead of
+submitting, throw from `onFeeFallback`; nothing has been sent at that point. `feeFallback` only
+follows transaction objects this client built, not an envelope re-read with `fromXdr`.
+
+## Events
+
+```ts
+const result = await escrow.resolve(resolver, potId, winner, { events: true });
+const resolved = result.events?.find((e) => e.type === 'Resolved');
+
+// Or later, from a hash (one `getTransaction` request):
+const events = await escrow.getEvents(hash);
+```
 
 `httpTimeoutMs` bounds the HTTP request itself, not the transaction. Without it a
 slow or unresponsive RPC node never answers, so `buildInvocation`, `read`,
@@ -92,6 +118,9 @@ const result = await rpc.signAndSubmit(tx, [Keypair.fromSecret(mySecret)]);
 console.log(result.status); // 'confirmed'
 ```
 
+A server built on [`@lyricsflip-toolkit/server`](../server) offers the same transaction through
+`POST /wagers/:id/claim-refund-transaction`, as a convenience while it is up.
+
 ## React Native
 
 The SDK itself uses no Node APIs: no `Buffer`, `crypto` or `process`. `test/no-node-globals.spec.ts`
@@ -117,6 +146,11 @@ import 'react-native-url-polyfill/auto'; // full URL / URLSearchParams: the RPC 
 | `Buffer` | not needed | — | — |
 
 `apps/mobile` uses exactly this setup. See [`docs/mobile.md`](../../docs/mobile.md).
+
+## Module formats
+
+The build emits CommonJS (`dist/`) and ES modules (`dist/esm/`); the `exports` map picks one for
+`require` or `import`. React Native resolves to the CommonJS build.
 
 ## Tests
 

@@ -50,6 +50,8 @@ export const TERMINAL_STATUSES: readonly WagerStatus[] = [
  * id can be any string.
  */
 @Entity('pvp_wagers')
+@Index('IDX_pvp_wagers_playerAId_createdAt', ['playerAId', 'createdAt'])
+@Index('IDX_pvp_wagers_playerBId_createdAt', ['playerBId', 'createdAt'])
 export class Wager {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -60,12 +62,10 @@ export class Wager {
   matchId: string;
 
   /** The player who proposed the wager. */
-  @Index('IDX_pvp_wagers_playerAId_createdAt')
   @Column({ type: 'varchar', length: 128 })
   playerAId: string;
 
   /** The invited player. Nothing is asked of them until they accept. */
-  @Index('IDX_pvp_wagers_playerBId_createdAt')
   @Column({ type: 'varchar', length: 128 })
   playerBId: string;
 
@@ -125,7 +125,7 @@ export class Wager {
    * (never attempted, or explicitly reset). Set by the reconciler's backoff
    * policy so retry timing does not depend on `updatedAt` or sweep cadence.
    */
-  @Index()
+  @Index('IDX_pvp_wagers_nextAttemptAt')
   @Column({ type: 'timestamptz', nullable: true })
   nextAttemptAt: Date | null;
 

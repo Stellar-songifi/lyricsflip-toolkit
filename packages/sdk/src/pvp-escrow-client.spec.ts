@@ -1,4 +1,4 @@
-import { Account, Asset, Contract, Keypair, Networks, Operation, TransactionBuilder, scValToNative } from '@stellar/stellar-sdk';
+import { Account, Asset, Contract, Keypair, Networks, Operation, TransactionBuilder, scValToNative, xdr } from '@stellar/stellar-sdk';
 import { randomUUID } from 'crypto';
 import { InvalidStakeEnvelopeError, PvpEscrowClient, addressToScVal, isContractError, potIdToScVal } from './pvp-escrow-client';
 import { SimulationError, SorobanRpc } from './soroban-rpc';
@@ -57,6 +57,41 @@ describe('PvpEscrowClient', () => {
     });
   });
 
+  describe('assertIsClaimRefund', () => {
+    const claimCall = (contract = CONTRACT, pot = potId, who = player) =>
+      new Contract(contract).call('claim_refund', potIdToScVal(pot), addressToScVal(who));
+
+    it('accepts exactly the claim_refund it would have issued', () => {
+      const tx = envelope((b) => b.addOperation(claimCall()));
+      expect(() => client.assertIsClaimRefund(tx, potId, player)).not.toThrow();
+    });
+
+    it.each([
+      ['a different contract', () => claimCall(OTHER_CONTRACT)],
+      ['a different pot', () => claimCall(CONTRACT, randomUUID())],
+      ['a different player', () => claimCall(CONTRACT, potId, Keypair.random().publicKey())],
+    ])('rejects %s', (_, op) => {
+      const tx = envelope((b) => b.addOperation(op()));
+      expect(() => client.assertIsClaimRefund(tx, potId, player)).toThrow(InvalidStakeEnvelopeError);
+    });
+
+    it('rejects a stake call masquerading as a claim', () => {
+      const tx = envelope((b) => b.addOperation(stakeCall()));
+      expect(() => client.assertIsClaimRefund(tx, potId, player)).toThrow(/different function/);
+    });
+
+    it('rejects extra operations riding along', () => {
+      const tx = envelope((b) =>
+        b
+          .addOperation(claimCall())
+          .addOperation(
+            Operation.payment({ destination: Keypair.random().publicKey(), asset: Asset.native(), amount: '1' }),
+          ),
+      );
+      expect(() => client.assertIsClaimRefund(tx, potId, player)).toThrow(/exactly one operation/);
+    });
+  });
+
   describe('potIdToScVal', () => {
     it('encodes a UUID as its 16 raw bytes', () => {
       const value = potIdToScVal('00112233-4455-6677-8899-aabbccddeeff');
@@ -72,11 +107,67 @@ describe('PvpEscrowClient', () => {
   });
 
   describe('isContractError', () => {
-    it('matches the contract error code in a simulation failure', () => {
-      const err = new SimulationError('get_pot', CONTRACT, 'HostError: Error(Contract, #5)');
-      expect(isContractError(err, 5)).toBe(true);
-      expect(isContractError(err, 15)).toBe(false);
-      expect(isContractError(new Error('Error(Contract, #5)'), 5)).toBe(false);
+    /** A host `error` diagnostic event: topics `[error, SCError]`. */
+    const errorEvent = (error: xdr.ScError) =>
+      new xdr.DiagnosticEvent({
+        inSuccessfulContractCall: false,
+        event: new xdr.ContractEvent({
+          ext: xdr.ExtensionPoint.v0(),
+          contractId: null,
+          type: xdr.ContractEventType.diagnostic,
+          body: xdr.ContractEventBody.v0(
+            new xdr.ContractEventV0({
+              topics: [xdr.ScVal.scvSymbol('error'), xdr.ScVal.scvError(error)],
+              data: xdr.ScVal.scvVoid(),
+            }),
+          ),
+        }),
+      });
+    const contractError = (code: number) => errorEvent(xdr.ScError.sceContract(code));
+    const hostError = errorEvent(xdr.ScError.sceBudget(xdr.ScErrorCode.scecExceededLimit));
+    const failure = (message: string, events: xdr.DiagnosticEvent[]) =>
+      new SimulationError('get_pot', CONTRACT, message, events);
+    const logger = { warn: jest.fn() };
+    beforeEach(() => logger.warn.mockClear());
+
+    it('reads the code from the diagnostic events, whatever the message says', () => {
+      const err = failure('reworded beyond recognition', [contractError(5)]);
+      expect(isContractError(err, 5, logger)).toBe(true);
+      expect(isContractError(err, 15, logger)).toBe(false);
+      expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    it('trusts the events over a message that disagrees', () => {
+      expect(isContractError(failure('Error(Contract, #5)', [contractError(6)]), 5, logger)).toBe(false);
+    });
+
+    it('uses the error the call ended with, not one caught along the way', () => {
+      expect(failure('x', [contractError(5), contractError(6)]).contractErrorCode).toBe(6);
+      expect(failure('Error(Contract, #5)', [contractError(5), hostError]).contractErrorCode).toBeNull();
+    });
+
+    it('falls back to the message, loudly, when there are no events', () => {
+      const err = failure('HostError: Error(Contract, #5)', []);
+      expect(isContractError(err, 5, logger)).toBe(true);
+      expect(isContractError(err, 15, logger)).toBe(false);
+      expect(logger.warn).toHaveBeenCalledTimes(2);
+      expect(isContractError(new Error('Error(Contract, #5)'), 5, logger)).toBe(false);
+    });
+
+    it('makes getPot and buildInvocation use the events of a real simulation', async () => {
+      const server = new SorobanRpc({ rpcUrl: 'http://localhost:1', networkPassphrase: Networks.TESTNET });
+      jest.spyOn(server.server, 'getFeeStats').mockResolvedValue({ sorobanInclusionFee: { p90: '100' } } as never);
+      jest.spyOn(server.server, 'simulateTransaction').mockResolvedValue({
+        _parsed: true,
+        error: 'opaque',
+        events: [contractError(5)],
+      } as never);
+      const escrow = new PvpEscrowClient(server, CONTRACT);
+
+      await expect(escrow.getPot(potId)).resolves.toBeNull();
+      await expect(
+        server.buildInvocation(new Account(player, '1'), CONTRACT, 'stake', []),
+      ).rejects.toMatchObject({ name: 'SimulationError', contractErrorCode: 5 });
     });
   });
 });

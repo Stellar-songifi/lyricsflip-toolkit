@@ -68,4 +68,14 @@ export class OpenRoomResponseDto {
 
   @ApiProperty({ type: String, format: 'date-time' })
   createdAt: Date;
+/** A past session as `GET /game/history` returns it. */
+export class MatchHistoryEntryDto extends GameSessionResponseDto {
+  @ApiProperty({
+    enum: ['win', 'loss', 'draw', 'completed', 'cancelled'],
+    description: "The caller's outcome. `completed` is a finished session with no opponent.",
+  })
+  result: string;
+
+  @ApiProperty({ description: "The caller's points.", example: 120 })
+  score: number;
 }

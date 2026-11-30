@@ -103,6 +103,19 @@ export class MockEscrowGateway implements EscrowGateway {
     return confirmed();
   }
 
+  /** No wallet signs anything in mock mode: post to the submit route directly. */
+  async buildClaimRefund(): Promise<UnsignedStake | null> {
+    return null;
+  }
+
+  submitClaimRefund(potId: string, player: string): Promise<SubmitOutcome> {
+    return this.claimRefund(potId, player);
+  }
+
+  async currentLedger(): Promise<number> {
+    return currentMockLedger();
+  }
+
   async resolve(potId: string, winner: string): Promise<SubmitOutcome> {
     const pot = await this.pots.findOne({ where: { id: potId } });
     if (!pot) return failed('PotNotFound');
@@ -178,6 +191,7 @@ export class MockEscrowGateway implements EscrowGateway {
       playerBStaked: pot.playerBStaked,
       status: pot.status,
       deadlineLedger: pot.deadlineLedger,
+      winner: pot.winner ?? undefined,
     };
   }
 }

@@ -115,6 +115,24 @@ If a wager still fails after a manual reset + reconcile:
 
 ---
 
+### 1e. Repair a `failed` wager
+
+Don't edit `pvp_wagers` by hand. Use the operator tooling, which checks the on-chain pot and records
+who did what in `pvp_wager_audit`:
+
+```bash
+export PVP_OPS_URL=https://api.example.com PVP_OPS_TOKEN=<operator token>
+npx pvp-ops list
+npx pvp-ops retry <wagerId> --reason "resolver refunded with XLM"
+npx pvp-ops refund <wagerId> --reason "match void"
+npx pvp-ops resolve <wagerId> <txHash> --reason "settled with the Stellar CLI"
+```
+
+The server must set the `authorizeOperator` option. See
+[Operator tooling](../packages/server/README.md#operator-tooling-for-failed-wagers).
+
+---
+
 ## 2. Resolver key rotation
 
 The resolver key signs settlement results. Rotation ties together the **#68 rotation doc**

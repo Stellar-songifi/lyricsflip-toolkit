@@ -4,6 +4,7 @@ export enum ChallengeStatus {
   PENDING = 'pending',
   ACCEPTED = 'accepted',
   EXPIRED = 'expired',
+  CANCELLED = 'cancelled',
 }
 
 export const REMATCH_CONSTRAINT = 'UQ_challenges_live_rematch';
@@ -55,6 +56,7 @@ export class Challenge {
   rematchOfSessionId: string | null;
 
   @Column({ type: 'timestamp' })
+  @Column({ type: 'timestamptz' })
   expiresAt: Date;
 
   @CreateDateColumn()

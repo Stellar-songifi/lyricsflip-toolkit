@@ -15,7 +15,15 @@ export type { ResolverSecretSource } from './escrow/resolver-secret';
 export * from '@lyricsflip-toolkit/sdk';
 export { Wager, WagerStatus, SettlementKind, TERMINAL_STATUSES } from './wager/wager.entity';
 export { WagerService } from './wager/wager.service';
-export type { CreateWagerInput, MatchResult } from './wager/wager.service';
+export type {
+  CreateWagerInput,
+  MatchResult,
+  ListWagersQuery,
+  WagerPage,
+  FailedWager,
+} from './wager/wager.service';
+export { WagerAudit } from './wager/wager-audit.entity';
+export type { OperatorActionName, OperatorActionOutcome } from './wager/wager-audit.entity';
 export type { PvpEvent, PvpEventType } from './wager/wager.events';
 export { WalletLink } from './wallet/wallet-link.entity';
 export { WalletLinkService } from './wallet/wallet-link.service';
@@ -28,3 +36,5 @@ export type { Sep10Challenge } from './wallet/sep10.service';
 export { WagerReconcilerService } from './reconcile/wager-reconciler.service';
 export { PvpPlayerGuard, PlayerId } from './http/player.guard';
 export { ResolverController } from './http/resolver.controller';
+export { PvpOperatorGuard, OperatorId } from './http/operator.guard';
+export { OpsController } from './http/ops.controller';

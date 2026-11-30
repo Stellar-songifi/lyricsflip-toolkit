@@ -36,16 +36,39 @@ export class LyricsService implements OnModuleInit {
     return lyric;
   }
 
-  /** Picks one random lyric, optionally excluding recently-seen ids. */
+  /**
+   * Picks one random lyric, optionally excluding recently-seen ids.
+   *
+   * Counts the candidates, then walks the primary-key index to a random offset
+   * and fetches only that row, so Postgres never sorts the table (issue #95).
+   * Benchmark: `docs/random-lyric-benchmark.md`.
+   */
   async getRandom(excludeIds: string[] = []): Promise<Lyric> {
-    const qb = this.lyricsRepository.createQueryBuilder('lyric').orderBy('RANDOM()').limit(1);
-    if (excludeIds.length > 0) {
-      qb.where('lyric.id NOT IN (:...excludeIds)', { excludeIds });
+    const candidates = () => {
+      const qb = this.lyricsRepository.createQueryBuilder('lyric');
+      if (excludeIds.length > 0) {
+        qb.where('lyric.id NOT IN (:...excludeIds)', { excludeIds });
+      }
+      return qb;
+    };
+    const at = (offset: number) => {
+      const id = candidates().select('lyric.id').orderBy('lyric.id', 'ASC').offset(offset).limit(1);
+      return this.lyricsRepository
+        .createQueryBuilder('picked')
+        .where(`picked.id = (${id.getQuery()})`)
+        .setParameters(id.getParameters())
+        .getOne();
+    };
+
+    const counted = await candidates().select('COUNT(*)', 'total').getRawOne<{ total: string }>();
+    const total = Number(counted?.total ?? 0);
+    if (total > 0) {
+      // The pool can shrink between the two queries; fall back to the first row.
+      const lyric = (await at(Math.floor(Math.random() * total))) ?? (await at(0));
+      if (lyric) {
+        return lyric;
+      }
     }
-    const lyric = await qb.getOne();
-    if (!lyric) {
-      throw new NotFoundException('No lyrics available');
-    }
-    return lyric;
+    throw new NotFoundException('No lyrics available');
   }
 }

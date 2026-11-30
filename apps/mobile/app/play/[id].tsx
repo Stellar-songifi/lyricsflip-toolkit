@@ -60,7 +60,7 @@ export default function Play() {
   return (
     <Screen>
       <Title>
-        Round {session?.currentRound ?? '–'} / 10
+        Round {session?.currentRound ?? '–'} / {session?.totalRounds ?? '–'}
       </Title>
       <Body muted>
         {myScore} points{streak > 1 ? ` · streak ${streak}` : ''}

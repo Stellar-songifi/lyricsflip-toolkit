@@ -36,6 +36,7 @@ export interface GameSession {
   /** Seats in a room; null otherwise. */
   maxPlayers?: number | null;
   currentRound: number;
+  totalRounds: number;
   scores: Record<string, number>;
   createdAt?: string;
 }
@@ -258,7 +259,11 @@ export function createApi(
       rematch: (sessionId: string) => request<Challenge>('POST', '/challenges/rematch', { sessionId }),
     },
     wagers: {
-      list: () => request<Wager[]>('GET', '/wagers'),
+      /** The wager for one match, or `null`. */
+      forMatch: async (matchId: string) => {
+        const page = await request<{ items: Wager[] }>('GET', `/wagers?matchId=${encodeURIComponent(matchId)}`);
+        return page.items[0] ?? null;
+      },
       get: (id: string) => request<Wager>('GET', `/wagers/${id}`),
       stakeTransaction: (id: string) =>
         request<{ transaction: { transactionXdr: string; networkPassphrase: string } | null }>(
