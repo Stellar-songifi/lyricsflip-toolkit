@@ -9,8 +9,9 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
+import { primaryRepository } from '@lyricsflip-toolkit/server';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { EntityManager, In, Raw, Repository } from 'typeorm';
+import { ArrayContains, EntityManager, In, Raw, Repository } from 'typeorm';
 import { GameSession, GameSessionStatus, GameMode } from './entities/game-session.entity';
 import { describeFilters, LyricsService } from '../lyrics/lyrics.service';
 import { Lyric } from '../lyrics/entities/lyric.entity';
@@ -22,10 +23,6 @@ import {
   MAX_ROOM_MAX_PLAYERS,
   MIN_ROOM_MAX_PLAYERS,
 } from './entities/game-session.entity';
-import { ArrayContains, EntityManager, In, Repository } from 'typeorm';
-import { GameSession, GameSessionStatus, GameMode } from './entities/game-session.entity';
-import { LyricsService } from '../lyrics/lyrics.service';
-import type { Lyric } from '../lyrics/entities/lyric.entity';
 import { UsersService } from '../users/users.service';
 import { GuessOutcome, scoreLyricGuess, SPEED_BONUS_ENABLED } from './scoring';
 import type { AppConfig } from '../../config/configuration';
@@ -134,7 +131,17 @@ export class GameService {
     private readonly eventEmitter: EventEmitter2,
     private readonly configService: ConfigService<AppConfig, true>,
     @Optional() private readonly requestContext?: RequestContext,
-  ) {}
+  ) {
+    this.primarySessions = primaryRepository(sessionsRepository);
+  }
+
+  /**
+   * Session reads that drive gameplay and settlement must see this server's
+   * own writes, so they go to the primary. Only lag-tolerant listings
+   * (`listOpenRooms`, `historyForUser`) use `sessionsRepository`, which may
+   * read a replica.
+   */
+  private readonly primarySessions: Repository<GameSession>;
 
   /**
    * Warns at boot when the lyric pool is smaller than a default session, so a
@@ -166,6 +173,7 @@ export class GameService {
     hostUserId: string,
     mode: GameMode,
     options: CreateSessionOptions = {},
+    manager?: EntityManager,
   ): Promise<GameSession> {
     if (
       options.rounds !== undefined &&
@@ -214,7 +222,6 @@ export class GameService {
 
     const lyric = await this.lyricsService.getRandom([], filters);
     const shownAt = new Date(this.now());
-    const lyric = await this.lyricsService.getRandom();
 
     const session = this.sessionsRepository.create({
       mode,
@@ -237,15 +244,22 @@ export class GameService {
       seenLyricIds: [lyric.id],
       roundAnswers: {},
     });
-    return this.sessionsRepository.save(session);
+    return manager ? manager.save(GameSession, session) : this.sessionsRepository.save(session);
   }
 
   /**
    * Adds a player. The row is locked so simultaneous joins can't take more
    * seats than there are. Re-joining a session you're already in is a no-op.
    */
-  async joinSession(sessionId: string, userId: string): Promise<GameSession> {
-    return this.sessionsRepository.manager.transaction(async (manager) => {
+  async joinSession(
+    sessionId: string,
+    userId: string,
+    outer?: EntityManager,
+  ): Promise<GameSession> {
+    // Inside a caller's transaction, join as part of it.
+    const run = <R>(fn: (m: EntityManager) => Promise<R>) =>
+      outer ? fn(outer) : this.sessionsRepository.manager.transaction(fn);
+    return run(async (manager) => {
       const session = await this.lockSession(manager, sessionId);
       if (
         session.status === GameSessionStatus.FINISHED ||
@@ -347,7 +361,7 @@ export class GameService {
   }
 
   async getSession(sessionId: string): Promise<GameSession> {
-    const session = await this.sessionsRepository.findOne({ where: { id: sessionId } });
+    const session = await this.primarySessions.findOne({ where: { id: sessionId } });
     if (!session) {
       throw new NotFoundException(`Game session ${sessionId} not found`);
     }

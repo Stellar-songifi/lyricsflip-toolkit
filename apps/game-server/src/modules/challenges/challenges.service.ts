@@ -6,6 +6,7 @@ import {
   InternalServerErrorException,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -14,7 +15,14 @@ import { randomInt } from 'crypto';
 import { Challenge, ChallengeStatus, REMATCH_CONSTRAINT } from './entities/challenge.entity';
 import { GameService } from '../game/game.service';
 import { GameMode, GameSessionStatus } from '../game/entities/game-session.entity';
-import { WagerService, WalletLinkService, fromStroops } from '@lyricsflip-toolkit/server';
+import {
+  InvalidAmountError,
+  WagerService,
+  WalletLinkService,
+  assertPositiveStroops,
+  fromStroops,
+} from '@lyricsflip-toolkit/server';
+import { ConfigService } from '@nestjs/config';
 import { UsersService } from '../users/users.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { deepLink } from '../notifications/deep-links';
@@ -22,6 +30,8 @@ import { isUniqueViolation } from '../../common/db-errors';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I — easy to read aloud
 const CODE_LENGTH = 6;
+/** Used when no ConfigService is injected (unit tests). */
+const DEFAULT_STAKE_LIMITS = { minStroops: '1', maxStroops: '10000000000000' };
 const CHALLENGE_TTL_MS = 15 * 60 * 1000;
 /** One insert, plus a single retry on collision. */
 const CODE_INSERT_ATTEMPTS = 2;
@@ -32,16 +42,6 @@ type NewChallenge = Pick<
   'hostUserId' | 'stakeAmount' | 'invitedUserId' | 'status' | 'expiresAt'
 > &
   Partial<Pick<Challenge, 'rematchOfSessionId'>>;
-
-/**
- * PostgreSQL reports a unique-constraint violation as SQLSTATE 23505. TypeORM
- * wraps the driver error in a `QueryFailedError`, and which level carries the
- * code has moved between versions, so check both.
- */
-function isUniqueViolation(err: unknown): boolean {
-  const error = err as { code?: string; driverError?: { code?: string } } | null;
-  return (error?.code ?? error?.driverError?.code) === UNIQUE_VIOLATION;
-}
 
 /** True when the insert lost a race to another rematch of the same match. */
 function isRematchTaken(err: unknown): boolean {
@@ -79,6 +79,7 @@ export class ChallengesService {
     private readonly walletLinks: WalletLinkService,
     private readonly users: UsersService,
     private readonly notifications: NotificationsService,
+    @Optional() private readonly config?: ConfigService,
   ) {}
 
   /** Bulk-expire PENDING challenges whose expiresAt has passed. Runs every minute. */
@@ -95,7 +96,8 @@ export class ChallengesService {
     }
   }
 
-  async create(hostUserId: string, stakeAmount?: string, opponentUsername?: string): Promise<ChallengeSummary> {
+  async create(hostUserId: string, rawStake?: string, opponentUsername?: string): Promise<ChallengeSummary> {
+    const stakeAmount = rawStake === undefined ? undefined : this.validateStake(rawStake);
     const invited = opponentUsername ? await this.users.findByUsername(opponentUsername) : null;
     if (invited?.id === hostUserId) {
       throw new BadRequestException("You can't challenge yourself");
@@ -196,39 +198,71 @@ export class ChallengesService {
       throw new BadRequestException('Link a wallet before accepting a staked challenge');
     }
 
-    // Claim the challenge first so two joiners can't both accept it.
-    const claimed = await this.challengesRepository.update(
-      { id: challenge.id, status: ChallengeStatus.PENDING },
-      { status: ChallengeStatus.ACCEPTED },
-    );
-    if (!claimed.affected) {
-      throw new BadRequestException('This challenge has already been accepted');
-    }
-
+    // Database-only steps in one transaction: claim, session, join, wager,
+    // ids. If any of them fails the whole thing rolls back, the challenge
+    // stays pending and the same code can be retried. The host's poll sees
+    // either `pending` or `accepted` with a session id, never in between.
     const staked = Boolean(challenge.stakeAmount);
-    const session = await this.gameService.createSession(challenge.hostUserId, GameMode.HEAD_TO_HEAD, {
-      waitForStakes: staked,
-    });
-    await this.gameService.joinSession(session.id, joinerUserId);
+    const { gameSessionId, wagerId } = await this.challengesRepository.manager.transaction(
+      async (manager) => {
+        // Claim the challenge first so two joiners can't both accept it.
+        const claimed = await manager.update(
+          Challenge,
+          { id: challenge.id, status: ChallengeStatus.PENDING },
+          { status: ChallengeStatus.ACCEPTED },
+        );
+        if (!claimed.affected) {
+          throw new BadRequestException('This challenge has already been accepted');
+        }
 
-    let wagerId: string | null = null;
-    if (staked) {
-      const wager = await this.wagerService.create({
-        matchId: session.id,
-        playerAId: challenge.hostUserId,
-        playerBId: joinerUserId,
-        stakeAmount: challenge.stakeAmount as string,
-      });
-      wagerId = wager.id;
-      await this.wagerService.accept(wager.id, joinerUserId);
-    }
+        const session = await this.gameService.createSession(
+          challenge.hostUserId,
+          GameMode.HEAD_TO_HEAD,
+          { waitForStakes: staked },
+          manager,
+        );
+        await this.gameService.joinSession(session.id, joinerUserId, manager);
 
-    await this.challengesRepository.update(
-      { id: challenge.id },
-      { gameSessionId: session.id, wagerId },
+        let createdWagerId: string | null = null;
+        if (staked) {
+          const wager = await this.wagerService.create(
+            {
+              matchId: session.id,
+              playerAId: challenge.hostUserId,
+              playerBId: joinerUserId,
+              stakeAmount: challenge.stakeAmount as string,
+            },
+            manager,
+          );
+          createdWagerId = wager.id;
+        }
+
+        await manager.update(
+          Challenge,
+          { id: challenge.id },
+          { gameSessionId: session.id, wagerId: createdWagerId },
+        );
+        return { gameSessionId: session.id, wagerId: createdWagerId };
+      },
     );
 
-    return { gameSessionId: session.id, wagerId };
+    // Opening the pot talks to the chain, so it runs only after the commit. If
+    // it fails the wager is left in a state the reconciler retries, and the
+    // error goes back to the joiner; the host still sees the session id.
+    if (wagerId) {
+      try {
+        await this.wagerService.accept(wagerId, joinerUserId);
+      } catch (err) {
+        this.logger.error(
+          `Challenge ${challenge.code}: accepting wager ${wagerId} failed after commit: ${
+            (err as Error).message
+          }`,
+        );
+        throw err;
+      }
+    }
+
+    return { gameSessionId, wagerId };
   }
 
   /**
@@ -273,6 +307,30 @@ export class ChallengesService {
     }
 
     return this.toSummary(challenge);
+  }
+
+  /**
+   * Normalises a stake (no leading zeros) and checks it is a positive i128
+   * within `MIN_STAKE_STROOPS`..`MAX_STAKE_STROOPS`. Done at creation, so a bad
+   * stake never reaches `accept`.
+   */
+  private validateStake(raw: string): string {
+    let stake: string;
+    try {
+      stake = assertPositiveStroops(raw, 'stakeAmount');
+    } catch (err) {
+      if (err instanceof InvalidAmountError) throw new BadRequestException((err as Error).message);
+      throw err;
+    }
+    const { minStroops, maxStroops } =
+      this.config?.get<typeof DEFAULT_STAKE_LIMITS>('stakeLimits') ?? DEFAULT_STAKE_LIMITS;
+    if (BigInt(stake) < BigInt(minStroops)) {
+      throw new BadRequestException(`stakeAmount must be at least ${minStroops} stroops`);
+    }
+    if (BigInt(stake) > BigInt(maxStroops)) {
+      throw new BadRequestException(`stakeAmount must be at most ${maxStroops} stroops`);
+    }
+    return stake;
   }
 
   /**

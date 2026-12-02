@@ -8,7 +8,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, Not, Repository } from 'typeorm';
+import { EntityManager, IsNull, Not, Repository } from 'typeorm';
 import { InvalidAmountError, assertPositiveStroops } from '@lyricsflip-toolkit/sdk';
 import {
   ESCROW_GATEWAY,
@@ -20,6 +20,7 @@ import {
 } from '../escrow/escrow.gateway';
 import { DEFAULTS, PVP_SETTLEMENT_OPTIONS, PvpSettlementOptions } from '../options';
 import { WalletLinkService } from '../wallet/wallet-link.service';
+import { primaryRepository } from '../db/primary';
 import { PvpEvent } from './wager.events';
 import { OperatorActionName, OperatorActionOutcome, WagerAudit } from './wager-audit.entity';
 import { WagerCursor, decodeCursor, encodeCursor } from './wager-cursor';
@@ -137,17 +138,25 @@ export class WagerService {
   private readonly logger = new Logger(WagerService.name);
 
   constructor(
-    @InjectRepository(Wager) private readonly wagers: Repository<Wager>,
-    @InjectRepository(WagerAudit) private readonly audit: Repository<WagerAudit>,
+    @InjectRepository(Wager) wagers: Repository<Wager>,
+    @InjectRepository(WagerAudit) audit: Repository<WagerAudit>,
     @Inject(ESCROW_GATEWAY) private readonly escrow: EscrowGateway,
     private readonly walletLinks: WalletLinkService,
     @Inject(PVP_SETTLEMENT_OPTIONS) private readonly options: PvpSettlementOptions,
-  ) {}
+  ) {
+    // Every decision here reads the row it just wrote: never read a replica.
+    this.wagers = primaryRepository(wagers);
+    this.audit = primaryRepository(audit);
+  }
+
+  private readonly wagers: Repository<Wager>;
+  private readonly audit: Repository<WagerAudit>;
 
   // --- proposing and accepting --------------------------------------------
 
   /** Proposes a wager. Only records it: no pot, no stake requests. */
-  async create(input: CreateWagerInput): Promise<Wager> {
+  async create(input: CreateWagerInput, manager?: EntityManager): Promise<Wager> {
+    const wagers = manager ? manager.getRepository(Wager) : this.wagers;
     if (input.playerAId === input.playerBId) {
       throw new BadRequestException("A player can't wager against themselves");
     }
@@ -161,12 +170,12 @@ export class WagerService {
     if (!(await this.walletLinks.getAddress(input.playerAId))) {
       throw new BadRequestException('Link and verify a wallet before proposing a wager');
     }
-    if (await this.wagers.exist({ where: { matchId: input.matchId } })) {
+    if (await wagers.exist({ where: { matchId: input.matchId } })) {
       throw new ConflictException(`Match ${input.matchId} already has a wager`);
     }
 
-    const wager = await this.wagers.save(
-      this.wagers.create({
+    const wager = await wagers.save(
+      wagers.create({
         matchId: input.matchId,
         playerAId: input.playerAId,
         playerBId: input.playerBId,
