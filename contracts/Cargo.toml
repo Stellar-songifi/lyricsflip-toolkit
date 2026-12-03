@@ -3,7 +3,7 @@ resolver = "2"
 members = ["pvp-escrow", "test-fixtures/sep45-web-auth", "test-fixtures/test-smart-wallet"]
 
 [workspace.dependencies]
-soroban-sdk = "27.0.6"
+soroban-sdk = "30.0.0"
 
 [profile.release]
 opt-level = "z"
