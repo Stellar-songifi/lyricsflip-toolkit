@@ -38,3 +38,4 @@ export { PvpPlayerGuard, PlayerId } from './http/player.guard';
 export { ResolverController } from './http/resolver.controller';
 export { PvpOperatorGuard, OperatorId } from './http/operator.guard';
 export { OpsController } from './http/ops.controller';
+export { primaryRepository } from './db/primary';

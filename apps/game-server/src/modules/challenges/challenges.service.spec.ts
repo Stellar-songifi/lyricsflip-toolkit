@@ -1,3 +1,8 @@
+// GameService is injected as a fake below; stub the module so its imports don't load.
+jest.mock('../game/game.service', () => ({ GameService: class GameService {} }));
+// Only the stroop helpers are used here; load them without the rest of the toolkit.
+jest.mock('@lyricsflip-toolkit/server', () => jest.requireActual('../../../../../packages/sdk/src/amount'));
+import { ForbiddenException } from '@nestjs/common';
 import { InternalServerErrorException } from '@nestjs/common';
 import { getMetadataArgsStorage } from 'typeorm';
 import { ChallengesService } from './challenges.service';
@@ -226,7 +231,8 @@ describe('ChallengesService rematch (#90)', () => {
   it('refuses a match that has not finished', async () => {
     const { service } = rematchSetup(null, 'active');
     await expect(service.rematch('session', 'alice')).rejects.toThrow(/finished/);
-import { ForbiddenException } from '@nestjs/common';
+  });
+});
 
 function pendingChallenge(overrides: Partial<Challenge> = {}): Challenge {
   return {
@@ -301,5 +307,144 @@ describe('ChallengesService cancel (issue #105)', () => {
     const { service } = setupCancel(pendingChallenge({ status: ChallengeStatus.CANCELLED }));
 
     await expect(service.accept('ABC123', 'joiner')).rejects.toThrow(/cancelled/);
+  });
+});
+
+describe('ChallengesService stake validation (issue #33)', () => {
+  function stakedSetup(limits = { minStroops: '100', maxStroops: '1000000' }) {
+    const repo = {
+      create: jest.fn((input: Record<string, unknown>) => ({ ...input })),
+      save: jest.fn(async (row: Record<string, unknown>) => row),
+      findOne: jest.fn(async () => null),
+    };
+    const config = { get: jest.fn(() => limits) };
+    const service = new ChallengesService(
+      repo as never,
+      {} as never,
+      {} as never,
+      { getAddress: jest.fn(async () => 'GHOST') } as never,
+      { findByUsername: jest.fn(async () => null) } as never,
+      {} as never,
+      config as never,
+    );
+    return { service, repo };
+  }
+
+  it.each(['0', '000'])('rejects a zero stake "%s" with a 400', async (stake) => {
+    const { service, repo } = stakedSetup();
+    await expect(service.create('host', stake)).rejects.toMatchObject({ status: 400 });
+    expect(repo.save).not.toHaveBeenCalled();
+  });
+
+  it('rejects an amount past the i128 boundary', async () => {
+    const { service } = stakedSetup({ minStroops: '1', maxStroops: (1n << 200n).toString() });
+    const tooBig = (1n << 127n).toString();
+    await expect(service.create('host', tooBig)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('enforces the configured limits with a clear message', async () => {
+    const { service } = stakedSetup();
+    await expect(service.create('host', '99')).rejects.toThrow('at least 100 stroops');
+    await expect(service.create('host', '1000001')).rejects.toThrow('at most 1000000 stroops');
+  });
+
+  it('stores the stake without leading zeros', async () => {
+    const { service } = stakedSetup();
+    const summary = await service.create('host', '000500');
+    expect(summary.stakeAmount).toBe('500');
+  });
+});
+
+describe('ChallengesService.accept is atomic (issue #34)', () => {
+  function acceptSetup() {
+    const pending = {
+      id: 'c1',
+      code: 'ABCDEF',
+      hostUserId: 'host',
+      invitedUserId: null,
+      stakeAmount: '500',
+      status: ChallengeStatus.PENDING,
+      expiresAt: new Date(Date.now() + 60_000),
+      gameSessionId: null as string | null,
+      wagerId: null as string | null,
+    };
+    // Committed state, plus a staged copy the transaction writes to.
+    const db = { challenge: { ...pending }, sessions: [] as string[] };
+    const manager = {
+      update: jest.fn(),
+    };
+    const repo = {
+      findOne: jest.fn(async () => ({ ...db.challenge })),
+      manager: {
+        transaction: jest.fn(async (fn: (m: unknown) => Promise<unknown>) => {
+          const staged = { challenge: { ...db.challenge }, sessions: [...db.sessions] };
+          manager.update.mockImplementation(
+            async (_e: unknown, where: { status?: string }, set: Record<string, unknown>) => {
+              if (where.status && staged.challenge.status !== where.status) return { affected: 0 };
+              Object.assign(staged.challenge, set);
+              return { affected: 1 };
+            },
+          );
+          stagedRef.current = staged;
+          const result = await fn(manager); // throws → staged is discarded
+          Object.assign(db, staged);
+          return result;
+        }),
+      },
+    };
+    const stagedRef: { current: typeof db | null } = { current: null };
+    const gameService = {
+      createSession: jest.fn(async () => {
+        stagedRef.current!.sessions.push('s1');
+        return { id: 's1' };
+      }),
+      joinSession: jest.fn(async () => ({ id: 's1' })),
+    };
+    const wagerService = {
+      create: jest.fn(async () => ({ id: 'w1' })),
+      accept: jest.fn(async () => ({ id: 'w1' })),
+    };
+    const service = new ChallengesService(
+      repo as never,
+      gameService as never,
+      wagerService as never,
+      { getAddress: jest.fn(async () => 'GJOINER') } as never,
+      {} as never,
+      {} as never,
+    );
+    return { service, db, gameService, wagerService };
+  }
+
+  it('leaves the challenge pending and creates no session when createSession throws', async () => {
+    const { service, db, gameService } = acceptSetup();
+    gameService.createSession.mockRejectedValueOnce(new Error('boom'));
+
+    await expect(service.accept('ABCDEF', 'joiner')).rejects.toThrow('boom');
+    expect(db.challenge.status).toBe(ChallengeStatus.PENDING);
+    expect(db.sessions).toEqual([]);
+  });
+
+  it('leaves no orphan session when wagerService.create throws', async () => {
+    const { service, db, wagerService } = acceptSetup();
+    wagerService.create.mockRejectedValueOnce(new Error('no wager'));
+
+    await expect(service.accept('ABCDEF', 'joiner')).rejects.toThrow('no wager');
+    expect(db.sessions).toEqual([]);
+    expect(db.challenge).toMatchObject({ status: ChallengeStatus.PENDING, gameSessionId: null });
+  });
+
+  it('commits accepted-with-session before talking to the chain', async () => {
+    const { service, db, wagerService } = acceptSetup();
+    wagerService.accept.mockImplementationOnce(async () => {
+      expect(db.challenge).toMatchObject({ status: ChallengeStatus.ACCEPTED, gameSessionId: 's1' });
+      throw new Error('rpc down');
+    });
+
+    await expect(service.accept('ABCDEF', 'joiner')).rejects.toThrow('rpc down');
+    expect(db.challenge).toMatchObject({
+      status: ChallengeStatus.ACCEPTED,
+      gameSessionId: 's1',
+      wagerId: 'w1',
+    });
   });
 });

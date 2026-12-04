@@ -37,18 +37,30 @@ const FEATURED_SUFFIX = /(?:\s+|\s*[([]\s*)(?:ft|feat|featuring)(?:\.\s*|\s+).*$
 /** A near-miss threshold: distance <= 20% of the target's length counts as partial. */
 const PARTIAL_MATCH_RATIO = 0.2;
 
+/**
+ * Lowercases, folds Latin diacritics ("Beyoncé" → "beyonce") and keeps letters
+ * and digits from every script, so "Гори", "夜に駆ける" and Arabic titles stay
+ * answerable. Emoji count as symbols too, so an all-emoji title still matches
+ * itself. Everything else becomes a single space.
+ */
 function normalize(value: string): string {
-  return value
+  const folded = value
     .toLowerCase()
     .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9\s]/g, ' ')
+    // Only strip marks that follow a Latin base letter; in other scripts
+    // (Devanagari, Arabic harakat, Japanese dakuten) the mark is meaningful.
+    .replace(/(\p{Script=Latin})\p{M}+/gu, '$1')
+    .normalize('NFC');
+  return folded
+    .replace(/[^\p{L}\p{N}\p{M}\p{Extended_Pictographic}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-/** Classic edit distance — small strings only (song titles / artist names). */
-function levenshtein(a: string, b: string): number {
+/** Classic edit distance on code points — small strings only (song titles / artist names). */
+function levenshtein(left: string, right: string): number {
+  const a = Array.from(left);
+  const b = Array.from(right);
   const rows = a.length + 1;
   const cols = b.length + 1;
   const dp: number[][] = Array.from({ length: rows }, () => new Array(cols).fill(0));
@@ -67,7 +79,7 @@ function levenshtein(a: string, b: string): number {
 }
 
 function isNearMiss(guess: string, target: string): boolean {
-  const allowedDistance = Math.ceil(target.length * PARTIAL_MATCH_RATIO);
+  const allowedDistance = Math.ceil(Array.from(target).length * PARTIAL_MATCH_RATIO);
   return levenshtein(guess, target) <= allowedDistance;
 }
 

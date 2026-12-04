@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { Wager, WagerStatus } from '../wager/wager.entity';
 import { WalletLink } from './wallet-link.entity';
+import { primaryRepository } from '../db/primary';
 
 const IN_FLIGHT: WagerStatus[] = [
   WagerStatus.PENDING,
@@ -15,9 +16,16 @@ const IN_FLIGHT: WagerStatus[] = [
 @Injectable()
 export class WalletLinkService {
   constructor(
-    @InjectRepository(WalletLink) private readonly links: Repository<WalletLink>,
-    @InjectRepository(Wager) private readonly wagers: Repository<Wager>,
-  ) {}
+    @InjectRepository(WalletLink) links: Repository<WalletLink>,
+    @InjectRepository(Wager) wagers: Repository<Wager>,
+  ) {
+    // A link is read right after it is written (verify, then stake): primary only.
+    this.links = primaryRepository(links);
+    this.wagers = primaryRepository(wagers);
+  }
+
+  private readonly links: Repository<WalletLink>;
+  private readonly wagers: Repository<Wager>;
 
   async getAddress(playerId: string): Promise<string | null> {
     const link = await this.links.findOne({ where: { playerId } });

@@ -20,11 +20,17 @@ export interface AppConfig {
    * `SOLO_XP_CAP`, default 100. Head-to-head play is not capped.
    */
   soloXpCap: number;
+  /**
    * Seconds a player has to answer each card before the round closes.
    * `ROUND_SECONDS`, default 20. A session can override it via
    * `CreateSessionOptions.roundSeconds`.
    */
   roundSeconds: number;
+  /**
+   * Smallest and largest challenge stake, in stroops.
+   * `MIN_STAKE_STROOPS` (default 1) and `MAX_STAKE_STROOPS` (default 10^13, one million units).
+   */
+  stakeLimits: { minStroops: string; maxStroops: string };
   /** Browser origin allowed by CORS (the web game). Native apps don't need it. */
   corsOrigin: string | null;
   /**
@@ -198,10 +204,27 @@ export default (): AppConfig => {
   const soloXpCap = Number(rawSoloXpCap);
   if (!Number.isFinite(soloXpCap) || soloXpCap < 0) {
     throw new Error(`SOLO_XP_CAP must be a non-negative number, got "${rawSoloXpCap}"`);
+  }
   const rawRoundSeconds = process.env.ROUND_SECONDS ?? '20';
   const roundSeconds = Number(rawRoundSeconds);
   if (!Number.isInteger(roundSeconds) || roundSeconds < 1) {
     throw new Error(`ROUND_SECONDS must be a positive integer, got "${rawRoundSeconds}"`);
+  }
+
+  const stakeLimits = {
+    minStroops: process.env.MIN_STAKE_STROOPS ?? '1',
+    maxStroops: process.env.MAX_STAKE_STROOPS ?? '10000000000000',
+  };
+  for (const [name, value] of [
+    ['MIN_STAKE_STROOPS', stakeLimits.minStroops],
+    ['MAX_STAKE_STROOPS', stakeLimits.maxStroops],
+  ]) {
+    if (!/^\d+$/.test(value) || BigInt(value) < 1n) {
+      throw new Error(`${name} must be a positive integer number of stroops, got "${value}"`);
+    }
+  }
+  if (BigInt(stakeLimits.minStroops) > BigInt(stakeLimits.maxStroops)) {
+    throw new Error('MIN_STAKE_STROOPS must not be greater than MAX_STAKE_STROOPS');
   }
 
   const rawHttpTimeoutMs = process.env.STELLAR_RPC_HTTP_TIMEOUT_MS ?? '15000';
@@ -221,6 +244,7 @@ export default (): AppConfig => {
     roundsPerSession,
     soloXpCap,
     roundSeconds,
+    stakeLimits,
     corsOrigin,
     swaggerEnabled,
     trustProxy: parseTrustProxy(process.env.TRUST_PROXY),

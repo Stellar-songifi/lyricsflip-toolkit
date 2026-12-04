@@ -230,3 +230,29 @@ server-side with the wager id. Failures are mapped to stable codes:
 npm test -w @lyricsflip-toolkit/server                   # Postgres (PVP_TEST_DATABASE_URL)
 npm run test:integration -w @lyricsflip-toolkit/server   # + local Stellar network on :8000
 ```
+
+## Read replicas: read-your-writes is required
+
+The toolkit decides what to do next from the row it has just written (a
+conditional `UPDATE`, then a read). With TypeORM `replication` configured, plain
+`find`/`findOne`/`count` calls outside a transaction go to a replica, which can
+lag and hand back the old status. That could, for example, submit a settlement
+for a wager that has already moved on.
+
+So every read in `WagerService` and `WalletLinkService` goes to the primary
+through `primaryRepository()` (exported from this package). Use it in your own
+code for anything on the settlement path:
+
+```ts
+import { primaryRepository } from '@lyricsflip-toolkit/server';
+
+this.sessions = primaryRepository(sessionsRepository); // reads use a 'master' QueryRunner
+```
+
+Without replication `primaryRepository()` returns the repository unchanged.
+
+**Which endpoints may use the replica:** only read-only, lag-tolerant ones,
+where a few seconds of staleness is harmless and nothing is decided from the
+result. In the reference game server that means leaderboards, lyric lists,
+open-room listings and match history. Wager state, wallet links, challenges and
+live game sessions (including settlement) must read the primary.

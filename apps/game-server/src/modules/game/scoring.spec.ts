@@ -89,3 +89,24 @@ describe('speed bonus (issue #93)', () => {
     expect(score(0, 'Thrift Shp')).toBe(100);
   });
 });
+
+describe('non-Latin titles and artists (issue #36)', () => {
+  it.each([
+    ['Cyrillic', 'Гори'],
+    ['Japanese', '夜に駆ける'],
+    ['Arabic', 'ديسباسيتو (ريمكس)'],
+    ['emoji', '🔥🔥🔥'],
+  ])('scores an exact %s guess as correct', (_script, title) => {
+    expect(classifyGuess(title, title)).toBe(GuessOutcome.CORRECT);
+  });
+
+  it('is case-insensitive in Cyrillic and still folds Latin diacritics', () => {
+    expect(classifyGuess('гори', 'ГОРИ')).toBe(GuessOutcome.CORRECT);
+    expect(classifyGuess('beyonce', 'Beyoncé')).toBe(GuessOutcome.CORRECT);
+  });
+
+  it('measures typos in code points, not UTF-16 units', () => {
+    expect(classifyGuess('夜に駆け', '夜に駆ける')).toBe(GuessOutcome.PARTIAL);
+    expect(classifyGuess('Latin guess', 'Гори')).toBe(GuessOutcome.MISS);
+  });
+});
