@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Transaction, TransactionBuilder } from '@stellar/stellar-sdk';
 import { fromStroops } from '@lyricsflip-toolkit/sdk';
 import { Body, Button, ErrorText, Screen, Title } from '../../src/components/ui';
 import { GuessForm } from '../../src/components/GuessForm';
@@ -11,6 +12,7 @@ import { useSession } from '../../src/lib/session';
 import { signEnvelope } from '../../src/lib/wallet';
 import {
   claimRefund,
+  getEscrowContext,
   getPotSnapshot,
   getStakeTokenBalance,
   hasEnoughStake,
@@ -128,9 +130,13 @@ export default function Match() {
     setStakeError(null);
     try {
       const { transaction } = await api.wagers.stakeTransaction(wager.id);
-      const signed = transaction
-        ? signEnvelope(wallet, transaction.transactionXdr, transaction.networkPassphrase)
-        : undefined;
+      let signed: string | undefined;
+      if (transaction) {
+        const tx = TransactionBuilder.fromXDR(transaction.transactionXdr, transaction.networkPassphrase);
+        const { client } = await getEscrowContext(api);
+        client.assertIsStake(tx as Transaction, wager.id, wallet.publicKey());
+        signed = signEnvelope(wallet, transaction.transactionXdr, transaction.networkPassphrase);
+      }
       setWager(await api.wagers.stake(wager.id, signed));
     } catch (err) {
       setStakeError((err as Error).message);

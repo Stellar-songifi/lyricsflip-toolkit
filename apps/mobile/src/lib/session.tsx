@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Keypair } from '@stellar/stellar-sdk';
+import { WebAuth } from '@stellar/stellar-sdk';
+import { TransactionBuilder } from '@stellar/stellar-sdk';
 import { API_TIMEOUT_MS, API_URL, FRIENDBOT_URL } from './config';
 import { createApi, type Api, type ApiError, type User } from './api';
 import { captureException } from './errors';
@@ -82,6 +84,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     // by the server, so the wallet only needs the stake token.
     if (FRIENDBOT_URL) await fundWithFriendbot(keypair.publicKey());
     const challenge = await api.auth.challenge(keypair.publicKey());
+    // Verify the challenge structure before signing: confirms it is a valid
+    // SEP-10 transaction (single manage-data op, correct home domain, valid
+    // time bounds) rather than an arbitrary transaction the server smuggled in.
+    const parsedChallenge = TransactionBuilder.fromXDR(challenge.transactionXdr, challenge.networkPassphrase);
+    const homeDomain = new URL(API_URL).hostname;
+    WebAuth.readChallengeTx(
+      challenge.transactionXdr,
+      parsedChallenge.source,
+      challenge.networkPassphrase,
+      homeDomain,
+      homeDomain,
+    );
     const signed = signEnvelope(keypair, challenge.transactionXdr, challenge.networkPassphrase);
     const { accessToken, user: signedIn } = await api.auth.verify(keypair.publicKey(), signed);
     token.current = accessToken;
