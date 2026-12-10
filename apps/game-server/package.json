@@ -46,7 +46,7 @@
     "@socket.io/redis-adapter": "^8.3.0",
     "@stellar/stellar-sdk": "^17.2.0",
     "class-transformer": "^0.5.1",
-    "class-validator": "^0.14.1",
+    "class-validator": "^0.15.1",
     "dotenv": "^16.4.7",
     "helmet": "^7.1.0",
     "nestjs-pino": "^4.4.1",
