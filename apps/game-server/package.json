@@ -31,7 +31,7 @@
     "@lyricsflip-toolkit/server": "0.1.0",
     "@nestjs/schedule": "^4.0.0",
     "@nestjs/common": "^11.0.1",
-    "@nestjs/config": "^4.0.4",
+    "@nestjs/config": "^12.1.1",
     "@nestjs/core": "^11.0.1",
     "@nestjs/event-emitter": "^3.0.1",
     "@nestjs/jwt": "^11.0.2",
