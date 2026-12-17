@@ -35,7 +35,7 @@
     "@nestjs/typeorm": "^11.0.0",
     "@stellar/stellar-sdk": "^17.2.0",
     "reflect-metadata": "^0.2.0",
-    "typeorm": "^0.3.20"
+    "typeorm": "^1.1.4"
   },
   "peerDependenciesMeta": {
     "@nestjs/swagger": {
@@ -66,7 +66,7 @@
     "rxjs": "^7.8.1",
     "supertest": "^7.0.0",
     "ts-jest": "^29.2.5",
-    "typeorm": "^0.3.20",
+    "typeorm": "^1.1.4",
     "typescript": "^5.7.2"
   },
   "jest": {
