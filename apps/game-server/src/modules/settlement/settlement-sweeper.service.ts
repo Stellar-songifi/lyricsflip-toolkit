@@ -9,6 +9,28 @@ import { headToHeadResult } from '../game/match-result';
  */
 export const SETTLEMENT_SWEEPER_LOCK_KEY = 7_139_002;
 
+/** Rows fetched per page. Each query is bounded by this limit. */
+export const SETTLEMENT_SWEEPER_BATCH_SIZE = 50;
+
+/** Wall-clock budget for one sweep pass, in milliseconds. */
+export const SETTLEMENT_SWEEPER_MAX_PASS_MS = 5_000;
+
+/** A row that keeps failing is skipped for this long before being retried. */
+export const SETTLEMENT_SWEEPER_FAILURE_BACKOFF_MS = 60_000;
+
+/** Stable completion key: a finished session's `updatedAt` plus its id. */
+interface SweepCursor {
+  updatedAt: string;
+  id: string;
+}
+
+interface StuckRow {
+  id: string;
+  playerIds: any;
+  scores: any;
+  cursorUpdatedAt: string;
+}
+
 /**
  * Periodically searches for finished head-to-head sessions whose wagers remain
  * in the `staked` state (e.g. because the process crashed between finishing the
@@ -23,6 +45,10 @@ export class SettlementSweeperService implements OnApplicationBootstrap, OnModul
   private timer: NodeJS.Timeout | null = null;
   private running: Promise<number> | null = null;
   private totalSettledCount = 0;
+  /** Where the previous pass stopped, so the next one resumes after it. */
+  private cursor: SweepCursor | null = null;
+  /** Rows that failed, keyed by session id, with the time they may be retried. */
+  private readonly failedUntil = new Map<string, number>();
 
   constructor(
     private readonly wagers: WagerService,
@@ -81,58 +107,119 @@ export class SettlementSweeperService implements OnApplicationBootstrap, OnModul
     return recovered;
   }
 
+  /**
+   * Pages through finished sessions with staked wagers, ordered by the stable
+   * completion key (`updatedAt`, `id`). Each query is limited to
+   * `SETTLEMENT_SWEEPER_BATCH_SIZE` rows and the pass stops once
+   * `SETTLEMENT_SWEEPER_MAX_PASS_MS` has elapsed, keeping the cursor so the
+   * next pass resumes where this one stopped. A row that fails is backed off
+   * and skipped, so it cannot starve the rows behind it.
+   */
   private async settleStuckWagers(runner: QueryRunner): Promise<number> {
     let settledInPass = 0;
-    const stuckRows: Array<{ id: string; playerIds: any; scores: any }> = await runner.query(`
-      SELECT s.id, s."playerIds" AS "playerIds", s.scores
+    const deadline = Date.now() + SETTLEMENT_SWEEPER_MAX_PASS_MS;
+    const batchSize = SETTLEMENT_SWEEPER_BATCH_SIZE;
+    let cursor = this.cursor;
+
+    for (;;) {
+      const stuckRows: StuckRow[] = await this.fetchStuckRows(runner, cursor, batchSize);
+      if (stuckRows.length === 0) {
+        // Reached the end of the table: the next pass starts from the top.
+        this.cursor = null;
+        break;
+      }
+
+      for (const row of stuckRows) {
+        if (Date.now() >= deadline) break;
+        cursor = { updatedAt: row.cursorUpdatedAt, id: row.id };
+        this.cursor = cursor;
+        if ((this.failedUntil.get(row.id) ?? 0) > Date.now()) continue;
+        if (await this.settleRow(row)) settledInPass++;
+      }
+
+      if (Date.now() >= deadline) break;
+      if (stuckRows.length < batchSize) {
+        this.cursor = null;
+        break;
+      }
+    }
+
+    return settledInPass;
+  }
+
+  private fetchStuckRows(
+    runner: QueryRunner,
+    cursor: SweepCursor | null,
+    limit: number,
+  ): Promise<StuckRow[]> {
+    const params: unknown[] = [limit];
+    let after = '';
+    if (cursor) {
+      params.push(cursor.updatedAt, cursor.id);
+      after = `AND (s."updatedAt", s.id) > ($2::timestamptz, $3::uuid)`;
+    }
+    return runner.query(
+      `
+      SELECT s.id,
+             s."playerIds" AS "playerIds",
+             s.scores,
+             to_char(s."updatedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorUpdatedAt"
       FROM game_sessions s
       INNER JOIN pvp_wagers w ON w."matchId" = CAST(s.id AS varchar)
       WHERE s.mode = 'head_to_head'
         AND s.status = 'finished'
         AND w.status = 'staked'
-    `);
+        ${after}
+      ORDER BY s."updatedAt" ASC, s.id ASC
+      LIMIT $1
+      `,
+      params,
+    );
+  }
 
-    for (const row of stuckRows) {
-      try {
-        let playerIds: string[] = [];
-        if (Array.isArray(row.playerIds)) {
-          playerIds = row.playerIds;
-        } else if (typeof row.playerIds === 'string') {
-          playerIds = row.playerIds
-            .replace(/^\{|\}$/g, '')
-            .split(',')
-            .map((id) => id.trim())
-            .filter(Boolean);
-        }
-
-        let scores: Record<string, number> = {};
-        if (typeof row.scores === 'string') {
-          try {
-            scores = JSON.parse(row.scores);
-          } catch {
-            scores = {};
-          }
-        } else if (row.scores && typeof row.scores === 'object') {
-          scores = row.scores;
-        }
-
-        const result = headToHeadResult(playerIds, scores);
-        const wager = await this.wagers.settleMatch(row.id, result);
-        if (wager) {
-          this.totalSettledCount++;
-          settledInPass++;
-          this.logger.warn(
-            `Settlement sweeper settled stuck wager ${wager.id} for finished session ${row.id} ` +
-              `(lost event detected; total settled: ${this.totalSettledCount})`,
-          );
-        }
-      } catch (err) {
-        this.logger.error(
-          `Settlement sweeper failed to settle match for session ${row.id}`,
-          (err as Error).stack,
-        );
+  private async settleRow(row: StuckRow): Promise<boolean> {
+    try {
+      let playerIds: string[] = [];
+      if (Array.isArray(row.playerIds)) {
+        playerIds = row.playerIds;
+      } else if (typeof row.playerIds === 'string') {
+        playerIds = row.playerIds
+          .replace(/^\{|\}$/g, '')
+          .split(',')
+          .map((id) => id.trim())
+          .filter(Boolean);
       }
+
+      let scores: Record<string, number> = {};
+      if (typeof row.scores === 'string') {
+        try {
+          scores = JSON.parse(row.scores);
+        } catch {
+          scores = {};
+        }
+      } else if (row.scores && typeof row.scores === 'object') {
+        scores = row.scores;
+      }
+
+      const result = headToHeadResult(playerIds, scores);
+      const wager = await this.wagers.settleMatch(row.id, result);
+      if (wager) {
+        this.totalSettledCount++;
+        this.failedUntil.delete(row.id);
+        this.logger.warn(
+          `Settlement sweeper settled stuck wager ${wager.id} for finished session ${row.id} ` +
+            `(lost event detected; total settled: ${this.totalSettledCount})`,
+        );
+        return true;
+      }
+      return false;
+    } catch (err) {
+      this.failedUntil.set(row.id, Date.now() + SETTLEMENT_SWEEPER_FAILURE_BACKOFF_MS);
+      this.logger.error(
+        `Settlement sweeper failed to settle match for session ${row.id}`,
+        (err as Error).stack,
+      );
+      return false;
     }
-    return settledInPass;
   }
 }
