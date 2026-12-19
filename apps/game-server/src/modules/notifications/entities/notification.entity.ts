@@ -12,6 +12,16 @@ export class Notification {
   @Column()
   type: string;
 
+  /**
+   * Deterministic identity of the business event this row announces, e.g.
+   * `wager.won:<userId>:<wagerId>`. Unique, so replaying the same event
+   * (a retried push, a re-emitted settlement event) cannot insert a second row.
+   * Null for notifications that are not replayable.
+   */
+  @Index({ unique: true })
+  @Column({ type: 'text', nullable: true })
+  eventKey: string | null;
+
   @Column()
   message: string;
 
