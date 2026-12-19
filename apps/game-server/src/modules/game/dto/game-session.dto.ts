@@ -87,8 +87,70 @@ export class OpenRoomResponseDto {
 
   @ApiProperty({ type: String, format: 'date-time' })
   createdAt: Date;
+}
+
 /** A past session as `GET /game/history` returns it. */
-export class MatchHistoryEntryDto extends GameSessionResponseDto {
+export class MatchHistoryEntryDto {
+  @ApiProperty({ format: 'uuid' })
+  id: string;
+
+  @ApiProperty({ enum: GameMode, enumName: 'GameMode' })
+  mode: GameMode;
+
+  @ApiProperty({ enum: GameSessionStatus, enumName: 'GameSessionStatus' })
+  status: GameSessionStatus;
+
+  @ApiProperty({ type: [String], format: 'uuid' })
+  playerIds: string[];
+
+  @ApiProperty({ type: Number, nullable: true, description: 'Seats in a room; null otherwise.' })
+  maxPlayers: number | null;
+
+  @ApiProperty({ nullable: true, format: 'uuid' })
+  currentLyricId: string | null;
+
+  @ApiProperty({ description: 'The round being played.', example: 1 })
+  currentRound: number;
+
+  @ApiProperty({
+    description: 'Rounds this session runs for; it finishes once `currentRound` reaches it.',
+    example: 10,
+  })
+  totalRounds: number;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: 'Genre filter this session plays with; null means any genre.',
+    example: 'pop',
+  })
+  genre: string | null;
+
+  @ApiProperty({
+    type: Number,
+    nullable: true,
+    description: 'Decade filter this session plays with; null means any decade.',
+    example: 2010,
+  })
+  decade: number | null;
+
+  @ApiProperty({ type: String, format: 'date-time', nullable: true })
+  currentLyricShownAt: Date | null;
+
+  @ApiProperty({
+    type: Object,
+    additionalProperties: { type: 'number' },
+    description: 'Points per player id.',
+    example: { '7f3c1b9e-0a5d-4a4e-9a2b-2c1f4f6d8e01': 120 },
+  })
+  scores: Record<string, number>;
+
+  @ApiProperty({ type: String, format: 'date-time' })
+  createdAt: Date;
+
+  @ApiProperty({ type: String, format: 'date-time' })
+  updatedAt: Date;
+
   @ApiProperty({
     enum: ['win', 'loss', 'draw', 'completed', 'cancelled'],
     description: "The caller's outcome. `completed` is a finished session with no opponent.",
