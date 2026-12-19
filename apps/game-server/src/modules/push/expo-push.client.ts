@@ -92,27 +92,9 @@ export class ExpoPushTransport extends PushTransport {
 export class RecordingPushTransport extends PushTransport {
   readonly sent: PushMessage[] = [];
 
+  /** Recording mode never polls Expo: receipts are reported as delivered. */
   async getReceipts(receiptIds: string[]): Promise<Array<{ id: string; status: string; details?: { error?: string } }>> {
-    if (receiptIds.length === 0) return [];
-    const out: Array<{ id: string; status: string; details?: { error?: string } }> = [];
-    for (let i = 0; i < receiptIds.length; i += BATCH) {
-      const batch = receiptIds.slice(i, i + BATCH);
-      try {
-        const res = await fetch('https://exp.host/--/api/v2/push/getReceipts', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', accept: 'application/json' },
-          body: JSON.stringify({ ids: batch }),
-        });
-        const json = (await res.json()) as { data?: Record<string, { status: string; details?: { error?: string } }> };
-        for (const id of batch) {
-          const r = json.data?.[id];
-          out.push({ id, status: r?.status ?? 'error', details: r?.details });
-        }
-      } catch {
-        batch.forEach((id) => out.push({ id, status: 'error' }));
-      }
-    }
-    return out;
+    return receiptIds.map((id) => ({ id, status: 'ok' }));
   }
 
   async send(messages: PushMessage[]): Promise<PushTicket[]> {
