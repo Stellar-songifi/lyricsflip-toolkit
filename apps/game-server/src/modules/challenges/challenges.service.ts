@@ -51,6 +51,28 @@ function isRematchTaken(err: unknown): boolean {
 
 class RematchTakenError extends Error {}
 
+/**
+ * Serialises live rematch creation per source session inside this process, so
+ * simultaneous taps from both players queue up instead of racing to insert.
+ * The `UQ_challenges_live_rematch` index still covers multiple instances.
+ */
+const rematchLocks = new Map<string, Promise<unknown>>();
+
+async function withRematchLock<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+  const previous = rematchLocks.get(sessionId) ?? Promise.resolve();
+  const run = previous.then(fn, fn);
+  const settled = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  rematchLocks.set(sessionId, settled);
+  try {
+    return await run;
+  } finally {
+    if (rematchLocks.get(sessionId) === settled) rematchLocks.delete(sessionId);
+  }
+}
+
 export interface ChallengeSummary {
   code: string;
   status: ChallengeStatus;
@@ -139,32 +161,34 @@ export class ChallengesService {
       throw new BadRequestException('This match had no opponent');
     }
 
-    const existing = await this.findLiveRematch(sessionId);
-    if (existing) return this.toSummary(existing);
+    return withRematchLock(sessionId, async () => {
+      const existing = await this.findLiveRematch(sessionId);
+      if (existing) return this.toSummary(existing);
 
-    const original = await this.challengesRepository.findOne({
-      where: { gameSessionId: sessionId },
-    });
-    const stakeAmount = original?.stakeAmount ?? null;
-    if (stakeAmount && !(await this.walletLinks.getAddress(userId))) {
-      throw new BadRequestException('Link a wallet before creating a staked challenge');
-    }
-
-    let challenge: Challenge;
-    try {
-      challenge = await this.insertWithUniqueCode({
-        ...this.pendingChallenge(userId, stakeAmount, opponentId),
-        rematchOfSessionId: sessionId,
+      const original = await this.challengesRepository.findOne({
+        where: { gameSessionId: sessionId },
       });
-    } catch (err) {
-      if (!(err instanceof RematchTakenError)) throw err;
-      const winner = await this.findLiveRematch(sessionId);
-      if (!winner) throw new ConflictException('Could not start the rematch; try again');
-      return this.toSummary(winner);
-    }
-    await this.invite(challenge, opponentId, 'wants a rematch');
+      const stakeAmount = original?.stakeAmount ?? null;
+      if (stakeAmount && !(await this.walletLinks.getAddress(userId))) {
+        throw new BadRequestException('Link a wallet before creating a staked challenge');
+      }
 
-    return this.toSummary(challenge);
+      let challenge: Challenge;
+      try {
+        challenge = await this.insertWithUniqueCode({
+          ...this.pendingChallenge(userId, stakeAmount, opponentId),
+          rematchOfSessionId: sessionId,
+        });
+      } catch (err) {
+        if (!(err instanceof RematchTakenError)) throw err;
+        const winner = await this.findLiveRematch(sessionId);
+        if (!winner) throw new ConflictException('Could not start the rematch; try again');
+        return this.toSummary(winner);
+      }
+      await this.invite(challenge, opponentId, 'wants a rematch');
+
+      return this.toSummary(challenge);
+    });
   }
 
   async getByCode(code: string): Promise<ChallengeSummary> {
