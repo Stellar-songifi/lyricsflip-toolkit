@@ -3,12 +3,16 @@ import { SettlementSweeperService } from './settlement-sweeper.service';
 describe('SettlementSweeperService (issue #30)', () => {
   let sweeper: SettlementSweeperService;
   let mockWagers: any;
+  let mockGames: any;
   let mockRunner: any;
   let mockDataSource: any;
 
   beforeEach(() => {
     mockWagers = {
       settleMatch: jest.fn(),
+    };
+    mockGames = {
+      cancel: jest.fn().mockResolvedValue(undefined),
     };
     mockRunner = {
       connect: jest.fn().mockResolvedValue(undefined),
@@ -18,7 +22,7 @@ describe('SettlementSweeperService (issue #30)', () => {
     mockDataSource = {
       createQueryRunner: jest.fn().mockReturnValue(mockRunner),
     };
-    sweeper = new SettlementSweeperService(mockWagers, mockDataSource);
+    sweeper = new SettlementSweeperService(mockWagers, mockDataSource, mockGames);
   });
 
   it('skips sweep if advisory lock cannot be acquired', async () => {
@@ -119,5 +123,23 @@ describe('SettlementSweeperService (issue #30)', () => {
 
     const count2 = await sweeper.sweep();
     expect(count2).toBe(0);
+  });
+
+  it('cancels waiting sessions whose wager ended before play', async () => {
+    mockRunner.query.mockImplementation((sql: string) => {
+      if (sql.includes('pg_try_advisory_lock')) {
+        return Promise.resolve([{ locked: true }]);
+      }
+      if (sql.includes(`s.status = 'waiting'`)) {
+        return Promise.resolve([{ id: 'session-3', cursorUpdatedAt: '2026-01-01T00:00:00.000000Z' }]);
+      }
+      return Promise.resolve([]);
+    });
+
+    const count = await sweeper.sweep();
+    expect(count).toBe(1);
+    expect(sweeper.cancelledCount).toBe(1);
+    expect(mockGames.cancel).toHaveBeenCalledWith('session-3');
+    expect(mockWagers.settleMatch).not.toHaveBeenCalled();
   });
 });
