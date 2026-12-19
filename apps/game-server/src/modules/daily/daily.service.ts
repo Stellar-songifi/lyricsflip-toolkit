@@ -1,6 +1,6 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { LessThan, Repository } from 'typeorm';
+import { In, LessThan, Repository } from 'typeorm';
 import { DailyChallenge } from './entities/daily-challenge.entity';
 import { DailyAttempt } from './entities/daily-attempt.entity';
 import { Lyric } from '../lyrics/entities/lyric.entity';
@@ -74,8 +74,13 @@ export class DailyService {
   async view(userId: string, date = utcDay()): Promise<DailyView> {
     const ids = await this.lyricIdsFor(date);
     const mine = await this.attempts.find({ where: { userId, challengeDate: date } });
-    const lyrics = await Promise.all(ids.map((id) => this.lyrics.findById(id)));
-    const view = lyrics.map((lyric) => {
+    const lyrics = await this.lyricsRepo.find({ where: { id: In(ids) }, withDeleted: true });
+    const byId = new Map(lyrics.map((lyric) => [lyric.id, lyric]));
+    const view = ids.map((id) => {
+      const lyric = byId.get(id);
+      if (!lyric) {
+        throw new NotFoundException(`Lyric ${id} not found`);
+      }
       const attempt = mine.find((a) => a.lyricId === lyric.id);
       return {
         id: lyric.id,
@@ -115,8 +120,8 @@ export class DailyService {
       throw new BadRequestException("You've already answered this one today");
     }
     await this.users.awardXp(userId, best.points, best.outcome !== GuessOutcome.MISS);
-    const updatedView = await this.view(userId, date);
-    if (updatedView.complete) {
+    const answered = await this.attempts.count({ where: { userId, challengeDate: date } });
+    if (answered >= ids.length) {
       await this.updateDailyStreak(userId, date);
     }
     return { outcome: best.outcome, points: best.points, title: lyric.title, artist: lyric.artist };
