@@ -14,6 +14,11 @@ export function announceGuessResult(outcome: GuessOutcome, points = 0, streak = 
   AccessibilityInfo.announceForAccessibility(`${OUTCOME_TEXT[outcome]}. ${detail}.${streakText}`);
 }
 
+/** Screen-reader warning when a round's countdown is nearly out. */
+export function announceLowTime(secondsLeft: number): void {
+  AccessibilityInfo.announceForAccessibility(`${secondsLeft} seconds left in this round.`);
+}
+
 /** Screen-reader feedback when a shared session's scores change. */
 export function announceScoreUpdate(scores: Record<string, number>, myId?: string): void {
   const mine = myId ? (scores[myId] ?? 0) : 0;
