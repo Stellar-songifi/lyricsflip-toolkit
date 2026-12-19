@@ -4,15 +4,31 @@ import {
   Logger,
   NotFoundException,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { FindOptionsWhere, ILike, Raw, Repository, SelectQueryBuilder } from 'typeorm';
 import { Lyric } from './entities/lyric.entity';
 import { CreateLyricDto } from './dto/create-lyric.dto';
 import { UpdateLyricDto } from './dto/update-lyric.dto';
 import { ListLyricsQueryDto } from './dto/list-lyrics-query.dto';
+import type { AppConfig } from '../../config/configuration';
 
-const ROUNDS_PER_SESSION = 5;
+/** Lyrics a daily challenge needs; mirrors `DAILY_LYRIC_COUNT` in the daily module. */
+export const DAILY_LYRIC_REQUIREMENT = 5;
+/** Fallback when no ConfigService is injected (unit tests). */
+const DEFAULT_ROUNDS_PER_SESSION = 10;
+
+/** The pool size a healthy catalog must reach, and the two minimums behind it. */
+export interface CatalogReadiness {
+  available: number;
+  roundsPerSession: number;
+  dailyLyrics: number;
+  /** Largest minimum the pool must satisfy. */
+  required: number;
+  ready: boolean;
+}
 
 /** Narrows which lyrics a session can be served. */
 export interface LyricFilters {
@@ -35,13 +51,33 @@ export class LyricsService implements OnModuleInit {
   constructor(
     @InjectRepository(Lyric)
     private readonly lyricsRepository: Repository<Lyric>,
+    @Optional() private readonly config?: ConfigService<AppConfig, true>,
   ) {}
 
+  /** The configured session rounds, falling back to the default when unconfigured. */
+  private roundsPerSession(): number {
+    return this.config?.get('roundsPerSession', { infer: true }) ?? DEFAULT_ROUNDS_PER_SESSION;
+  }
+
+  /**
+   * The single catalog readiness threshold: a pool is ready when it covers both
+   * a full session and a daily challenge.
+   */
+  async readiness(): Promise<CatalogReadiness> {
+    const available = await this.count();
+    const roundsPerSession = this.roundsPerSession();
+    const dailyLyrics = DAILY_LYRIC_REQUIREMENT;
+    const required = Math.max(roundsPerSession, dailyLyrics);
+    return { available, roundsPerSession, dailyLyrics, required, ready: available >= required };
+  }
+
   async onModuleInit(): Promise<void> {
-    const count = await this.count();
-    if (count < ROUNDS_PER_SESSION) {
+    const { available, roundsPerSession, dailyLyrics, required, ready } = await this.readiness();
+    if (!ready) {
       this.logger.warn(
-        `Lyric pool has ${count} entries, fewer than ROUNDS_PER_SESSION (${ROUNDS_PER_SESSION}). Sessions may finish early.`,
+        `Lyric pool has ${available} entries, below the readiness threshold of ${required} ` +
+          `(solo capacity: ${roundsPerSession} rounds per session, daily availability: ` +
+          `${dailyLyrics} lyrics per day). Sessions may finish early or be refused.`,
       );
     }
   }
