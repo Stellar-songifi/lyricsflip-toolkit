@@ -100,7 +100,23 @@ jobs:
 
       - name: Resource-cost gate and Wasm-based tests
         # Runs the #[ignore]d tests that need the release Wasm built above:
-        # the per-entry-point cost gate against pvp-escrow/cost-baseline.txt
-        # (fails on >15% instruction/memory growth or any new ledger
-        # read/write) and the in-place upgrade test.
+        # the per-operation cost gate against pvp-escrow/cost-baseline.txt
+        # (fee-enabled resolution, single refunds and sequential claims each
+        # have their own budget; the failure message names the operation that
+        # regressed) and the in-place upgrade test.
         run: cargo test -p pvp-escrow -- --ignored --nocapture
+
+      - name: Upgrade fixture with in-flight pots (#375)
+        # Rehearses an upgrade from the pinned previous Wasm to the release
+        # Wasm built above, with open, partially funded and fully funded pots
+        # created before the upgrade. Fails if any pot loses its participants,
+        # token or deadline, or if a payout/refund cannot complete without
+        # recreating deposits.
+        run: cargo test -p pvp-escrow --test upgrade_fixture -- --nocapture
+
+      - name: Validate deployment registry (#377)
+        # Checks contracts/pvp-escrow/deployments.json against the documented
+        # schema (network, contract ID, source commit, Wasm hash). The empty
+        # registry is valid and reports no deployment; an incomplete entry
+        # fails with the affected network named.
+        run: node scripts/validate-deployments.mjs pvp-escrow/deployments.json

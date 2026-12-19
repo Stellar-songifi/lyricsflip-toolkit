@@ -59,6 +59,67 @@ ADMIN=<stellar CLI identity of the admin, or the multisig signing flow>
 CONTRACT_ID=$(jq -r ".deployments.\"$NETWORK\".contractId" pvp-escrow/deployments.json)
 ```
 
+## Local upgrade fixture
+
+Fresh-deployment tests start from empty storage, so they cannot show that pots
+opened by an earlier release keep working after `upgrade`. The upgrade fixture
+does: it deploys a **pinned previous Wasm**, seeds representative in-flight
+pots, upgrades the same contract address to the current build, and then drives
+those pots to settlement.
+
+### Pinned previous Wasm
+
+The fixture never builds the old contract from a moving branch. It uses one
+artifact, recorded in `contracts/pvp-escrow/fixtures/upgrade/previous-wasm.json`:
+
+| Field | Meaning |
+|---|---|
+| `sourceCommit` | full 40-character commit SHA of the previous release |
+| `wasmSha256` | SHA-256 of the exact `.wasm` bytes the fixture deploys |
+| `wasmPath` | path of the checked-in artifact, or `null` when it is fetched |
+| `fetchUrl` | release asset URL used when the artifact is not checked in |
+
+The artifact is **checked in** at
+`contracts/pvp-escrow/fixtures/upgrade/pvp_escrow_previous.wasm` (a few hundred
+KB, so it stays in the repo and the fixture runs offline). If the file is
+missing, the fixture fetches `fetchUrl` and verifies it against `wasmSha256`
+before deploying; a mismatch fails the test rather than silently testing a
+different contract. Bumping the pin is a deliberate commit that updates
+`sourceCommit`, `wasmSha256` and the artifact together, and the PR must state
+which storage-compatibility boxes above the new release ticks.
+
+The fixture asserts the pin before it does anything else:
+
+```sh
+sha256sum contracts/pvp-escrow/fixtures/upgrade/pvp_escrow_previous.wasm
+# must equal wasmSha256 in previous-wasm.json
+```
+
+### Seeded in-flight pots
+
+Before the upgrade, the fixture opens three pots against the pinned Wasm, one
+for each state a live deployment can be caught in:
+
+| Scenario | Seeded state | Checked after upgrade |
+|---|---|---|
+| Open | pot created, no stakes | `get_pot` returns the same participants, token and deadline; a new stake still succeeds |
+| Partially funded | pot created, one of two players staked | the existing stake is intact; the second player can still stake |
+| Fully funded | pot created, both players staked | `resolve` pays the winner from the existing deposits |
+
+Every scenario also records the pot's participants, token address and deadline
+before the upgrade and re-reads them afterwards, so a change that drops or
+retypes any of them fails the fixture. The fixture then completes **one payout**
+(`resolve` on the fully funded pot) and **one refund** (`refund` or
+`claim_refund` on a pot whose deadline has passed) without recreating any
+deposit: the token balance moves only through the settlement entry points, and
+the fixture asserts the contract balance returns to zero.
+
+Run it with:
+
+```sh
+cargo test -p pvp-escrow --test upgrade_fixture
+```
+
 ### 1. Pre-upgrade checklist
 
 - [ ] The change is merged, reviewed and the storage checklist above is ticked
