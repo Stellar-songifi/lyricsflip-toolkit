@@ -126,8 +126,15 @@ export class UsersService {
    * overlapping calls all land (issue #98). The UPDATE locks the row until
    * commit, so the level is derived from a total no other call can change.
    */
-  async awardXp(userId: string, xpGained: number, wasCorrect: boolean): Promise<User> {
-    return this.usersRepository.manager.transaction(async (manager) => {
+  async awardXp(
+    userId: string,
+    xpGained: number,
+    wasCorrect: boolean,
+    outer?: EntityManager,
+  ): Promise<User> {
+    const run = <R>(fn: (manager: EntityManager) => Promise<R>) =>
+      outer ? fn(outer) : this.usersRepository.manager.transaction(fn);
+    return run(async (manager) => {
       await manager
         .createQueryBuilder()
         .update(User)

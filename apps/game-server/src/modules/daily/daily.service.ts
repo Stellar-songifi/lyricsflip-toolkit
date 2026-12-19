@@ -104,17 +104,24 @@ export class DailyService {
     // No timing: the daily challenge never pays a speed bonus.
     const best = scoreLyricGuess(guessText, lyric, 0);
 
-    const inserted = await this.attempts
-      .createQueryBuilder()
-      .insert()
-      .values({ userId, challengeDate: date, lyricId, outcome: best.outcome, points: best.points })
-      .orIgnore()
-      .returning(['id'])
-      .execute();
-    if (!inserted.raw.length) {
-      throw new BadRequestException("You've already answered this one today");
-    }
-    await this.users.awardXp(userId, best.points, best.outcome !== GuessOutcome.MISS);
+    // The attempt and its XP award share one transaction (issue #307): if the
+    // award fails, the attempt rolls back so a retry can still land, and the
+    // reveal is only returned once both have committed.
+    await this.attempts.manager.transaction(async (manager) => {
+      const inserted = await manager
+        .createQueryBuilder()
+        .insert()
+        .into(DailyAttempt)
+        .values({ userId, challengeDate: date, lyricId, outcome: best.outcome, points: best.points })
+        .orIgnore()
+        .returning(['id'])
+        .execute();
+      if (!inserted.raw.length) {
+        throw new BadRequestException("You've already answered this one today");
+      }
+      await this.users.awardXp(userId, best.points, best.outcome !== GuessOutcome.MISS, manager);
+    });
+
     const updatedView = await this.view(userId, date);
     if (updatedView.complete) {
       await this.updateDailyStreak(userId, date);
