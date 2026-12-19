@@ -49,6 +49,17 @@ function useCountdown(deadline: string | null | undefined): string | null {
 }
 
 /**
+ * Wager lookup state (issue #338). `absent` is only ever reached from a
+ * successful empty lookup; a failed lookup is `unavailable` and keeps the last
+ * confirmed wager details so a staked pot never disappears on a refresh error.
+ */
+type WagerState =
+  | { status: 'loading'; wager: Wager | null }
+  | { status: 'absent'; wager: null }
+  | { status: 'loaded'; wager: Wager }
+  | { status: 'unavailable'; wager: Wager | null; error: string };
+
+/**
  * A head-to-head match. If it's staked, each player stakes first (signing
  * with the device wallet); play starts once the server confirms both stakes.
  * The server decides the winner and settles; this screen only shows it.
@@ -58,7 +69,8 @@ export default function Match() {
   const router = useRouter();
   const { api, user, wallet } = useSession();
   const { session, lyric, outcome, error, guess } = usePlaySession(id, 1500);
-  const [wager, setWager] = useState<Wager | null>(null);
+  const [wagerState, setWagerState] = useState<WagerState>({ status: 'loading', wager: null });
+  const wager = wagerState.wager;
   const [staking, setStaking] = useState(false);
   const [stakeError, setStakeError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
@@ -73,7 +85,17 @@ export default function Match() {
   const countdown = useCountdown(wager?.expiresAt);
 
   const loadWager = useCallback(async () => {
-    setWager(await api.wagers.forMatch(id).catch(() => null));
+    setWagerState((prev) => ({ status: 'loading', wager: prev.wager }));
+    try {
+      const next = await api.wagers.forMatch(id);
+      setWagerState(next ? { status: 'loaded', wager: next } : { status: 'absent', wager: null });
+    } catch (err) {
+      setWagerState((prev) => ({
+        status: 'unavailable',
+        wager: prev.wager,
+        error: (err as Error).message || 'Could not load the wager.',
+      }));
+    }
   }, [api, id]);
 
   useEffect(() => {
@@ -131,7 +153,7 @@ export default function Match() {
       const signed = transaction
         ? signEnvelope(wallet, transaction.transactionXdr, transaction.networkPassphrase)
         : undefined;
-      setWager(await api.wagers.stake(wager.id, signed));
+      setWagerState({ status: 'loaded', wager: await api.wagers.stake(wager.id, signed) });
     } catch (err) {
       setStakeError((err as Error).message);
     } finally {
@@ -210,8 +232,23 @@ export default function Match() {
           <Body>
             {fromStroops(wager.stakeAmount)} test tokens each · {wager.status.replace('_', ' ')}
           </Body>
+        ) : wagerState.status === 'loading' ? (
+          <Body muted>Checking for a wager…</Body>
+        ) : wagerState.status === 'absent' ? (
+          <Body muted>No wager on this match — free play.</Body>
         ) : null}
         {countdown ? <Body muted>Expires in {countdown}</Body> : null}
+        {wagerState.status === 'unavailable' ? (
+          <>
+            <Body muted>
+              {wager
+                ? 'Showing the last confirmed wager. Could not refresh it.'
+                : 'Could not load the wager for this match.'}
+            </Body>
+            <ErrorText>{wagerState.error}</ErrorText>
+            <Button label="Retry" onPress={() => void loadWager()} variant="secondary" />
+          </>
+        ) : null}
         {session.status === 'cancelled' ? (
           <Body muted>The match was cancelled. Any stake was returned.</Body>
         ) : iStaked ? (
