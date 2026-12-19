@@ -482,6 +482,9 @@ export class SorobanRpc {
   /** Looks a transaction up once, for reconciliation. */
   async lookup(hash: string, options: SubmitOptions = {}): Promise<Submission> {
     try {
+      // Capture the selected endpoint's response once, then reuse the polling
+      // decoder so event-enabled lookups return the requested events instead
+      // of exiting early after failover.
       const result = await this.withFailover((server) => server.getTransaction(hash));
       return this.withEvents(toSubmission(hash, result), result, options);
     } catch (err) {
