@@ -1,4 +1,9 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, LessThan, Repository } from 'typeorm';
 import { DailyChallenge } from './entities/daily-challenge.entity';
@@ -15,6 +20,22 @@ export const DAILY_LEADERBOARD_DEFAULT_LIMIT = 20;
 export const DAILY_LEADERBOARD_MAX_LIMIT = 100;
 /** How many previous days' picks to keep out of today's pool. */
 export const DAILY_RECENT_DAYS = 7;
+
+/**
+ * Thrown when the catalog cannot fill a day. Carries the counts so operators
+ * can see how short the catalog is; the HTTP layer turns it into a 503.
+ */
+export class DailyCapacityError extends ServiceUnavailableException {
+  constructor(
+    readonly available: number,
+    readonly required: number = DAILY_LYRIC_COUNT,
+  ) {
+    super(
+      `Not enough lyrics to build a daily challenge: need ${required}, have ${available}`,
+    );
+    this.name = 'DailyCapacityError';
+  }
+}
 
 export interface DailyView {
   date: string;
@@ -54,9 +75,9 @@ export class DailyService {
     if (allIds.length < DAILY_LYRIC_COUNT) {
       // A too-small catalog can't fill a day; surface it loudly instead of
       // shipping a "complete" day with fewer than DAILY_LYRIC_COUNT lyrics.
-      throw new Error(
-        `Not enough lyrics to build a daily challenge: need ${DAILY_LYRIC_COUNT}, have ${allIds.length}`,
-      );
+      // Nothing is inserted, so the day stays uninitialized until the catalog
+      // grows and the next request can build it.
+      throw new DailyCapacityError(allIds.length);
     }
 
     // Keep the last DAILY_RECENT_DAYS of picks out of today's pool so the same
