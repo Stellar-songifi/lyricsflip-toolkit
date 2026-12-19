@@ -25,7 +25,7 @@
     "openapi:export": "ts-node -r tsconfig-paths/register scripts/export-openapi.ts",
     "openapi:types": "openapi-typescript openapi.json -o ../mobile/src/lib/api-types.ts",
     "openapi:generate": "npm run openapi:export && npm run openapi:types",
-    "openapi:check": "npm run openapi:export && git diff --exit-code -- openapi.json ../mobile/src/lib/api-types.ts"
+    "openapi:check": "npm run openapi:generate && git diff --exit-code -- openapi.json ../mobile/src/lib/api-types.ts"
   },
   "dependencies": {
     "@lyricsflip-toolkit/server": "0.1.0",
