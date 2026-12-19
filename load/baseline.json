@@ -1,9 +1,27 @@
 {
-  "version": 1,
+  "version": 2,
   "source": "local mock harness bootstrap (10 VUs solo/wager, 5 VUs reconcile, 200 backlogged wagers)",
   "generatedAt": "2026-11-25T12:53:31.044Z",
   "commit": "pre-commit working tree",
   "environment": "local-mock",
+  "storageMode": "mock",
+  "baselineKind": "mock",
+  "comparableWith": ["local-mock"],
+  "scenarioSizes": {
+    "solo_play": {
+      "vus": 10,
+      "duration_s": 30
+    },
+    "head_to_head_staking": {
+      "vus": 10,
+      "duration_s": 30
+    },
+    "reconcile_backlog": {
+      "vus": 5,
+      "backlogged_wagers": 200,
+      "duration_s": 30
+    }
+  },
   "scenarios": {
     "solo_play": {
       "p95_ms": 15.75,

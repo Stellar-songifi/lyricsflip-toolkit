@@ -17,6 +17,21 @@ const tolerance = {
   success: Number(process.env.BASELINE_SUCCESS_TOLERANCE || 0.02),
 };
 
+const REQUIRED_METRICS = ['p95_ms', 'p99_ms', 'error_rate', 'rps', 'success_rate'];
+
+function configError(message) {
+  console.error(`Configuration error: ${message}`);
+  process.exit(2);
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isFiniteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
 function readJson(file) {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -26,13 +41,79 @@ function readJson(file) {
   }
 }
 
+function validateTolerance(settings) {
+  for (const [key, value] of Object.entries(settings)) {
+    if (!isFiniteNumber(value) || value <= 0) {
+      configError(`tolerance "${key}" must be a positive number (got ${JSON.stringify(value)})`);
+    }
+  }
+}
+
+function validateScenarios(label, scenarios) {
+  if (!isPlainObject(scenarios) || Object.keys(scenarios).length === 0) {
+    configError(`${label}.scenarios must be a nonempty object`);
+  }
+  for (const [name, metrics] of Object.entries(scenarios)) {
+    if (!isPlainObject(metrics)) {
+      configError(`${label}.scenarios.${name} must be an object of numeric metrics`);
+    }
+    for (const field of REQUIRED_METRICS) {
+      if (!isFiniteNumber(metrics[field])) {
+        configError(`${label}.scenarios.${name}.${field} must be a finite number (got ${JSON.stringify(metrics[field])})`);
+      }
+    }
+  }
+}
+
+function normalizeStorageMode(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  return value.trim().toLowerCase();
+}
+
+function describeRun(label, doc) {
+  const meta = isPlainObject(doc.meta) ? doc.meta : {};
+  const commit = meta.commit || doc.commit || 'unknown';
+  const environment = meta.environment || doc.environment || 'unspecified';
+  const storageMode = normalizeStorageMode(meta.storage_mode || meta.storageMode || doc.storage_mode || doc.storageMode);
+  return { label, commit, environment, storageMode };
+}
+
+validateTolerance(tolerance);
+
 const summary = readJson(summaryPath);
 const baseline = readJson(baselinePath);
+
+if (!isPlainObject(summary)) configError('summary must be a JSON object');
+if (!isPlainObject(baseline)) configError('baseline must be a JSON object');
+
+validateScenarios('baseline', baseline.scenarios);
+validateScenarios('summary', summary.scenarios);
+
+const summaryRun = describeRun('summary', summary);
+const baselineRun = describeRun('baseline', baseline);
+
+if (!summaryRun.storageMode || !baselineRun.storageMode) {
+  configError(
+    `storage mode is required in both summary and baseline metadata (summary: ${summaryRun.storageMode || 'missing'}, baseline: ${baselineRun.storageMode || 'missing'})`,
+  );
+}
+
+const incompatible = [];
+if (summaryRun.storageMode !== baselineRun.storageMode) {
+  incompatible.push(`storage mode \`${summaryRun.storageMode}\` vs \`${baselineRun.storageMode}\``);
+}
+if (summaryRun.environment !== baselineRun.environment) {
+  incompatible.push(`environment \`${summaryRun.environment}\` vs \`${baselineRun.environment}\``);
+}
+if (incompatible.length) {
+  configError(`incompatible comparison (${incompatible.join('; ')}); mock and full-stack runs cannot be compared`);
+}
+
 const rows = [];
 let regressions = 0;
 
-for (const [name, expected] of Object.entries(baseline.scenarios || {})) {
-  const actual = (summary.scenarios || {})[name];
+for (const [name, expected] of Object.entries(baseline.scenarios)) {
+  const actual = summary.scenarios[name];
   if (!actual) {
     rows.push({ name, result: 'MISSING', detail: `no metrics for ${name}` });
     regressions += 1;
@@ -78,17 +159,14 @@ for (const [name, expected] of Object.entries(baseline.scenarios || {})) {
   });
 }
 
-const environmentNote =
-  summary.meta && baseline.environment && summary.meta.environment !== baseline.environment
-    ? ` Summary environment \`${summary.meta.environment}\` differs from baseline \`${baseline.environment}\`; treat this comparison as provisional.`
-    : '';
-
 const markdown = [
   '## k6 load-test baseline comparison',
   '',
   `Summary: \`${summaryPath}\` · Baseline: \`${baselinePath}\` (${baseline.source || 'unspecified source'})`,
   '',
-  environmentNote.trim(),
+  `Summary commit: \`${summaryRun.commit}\` · Baseline commit: \`${baselineRun.commit}\``,
+  '',
+  `Storage mode: \`${summaryRun.storageMode}\` · Environment: \`${summaryRun.environment}\``,
   '',
   '| Scenario | Verdict | p95 (ms) | Errors | RPS | Success | Detail |',
   '| --- | --- | ---: | ---: | ---: | ---: | --- |',
@@ -98,6 +176,8 @@ const markdown = [
   }),
   '',
   regressions ? `**${regressions} scenario(s) regressed beyond baseline tolerance.**` : 'All scenarios are within baseline tolerance.',
+  '',
+  `Delta: \`${baselineRun.commit}\` → \`${summaryRun.commit}\``,
   '',
 ].filter((line, index, all) => line !== '' || all[index - 1] !== '').join('\n');
 
