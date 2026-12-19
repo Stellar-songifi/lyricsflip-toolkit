@@ -67,7 +67,37 @@ export interface SessionFinishedEvent {
 }
 
 /** Most rooms one discovery request returns. */
-const OPEN_ROOMS_LIMIT = 50;
+export const OPEN_ROOMS_DEFAULT_LIMIT = 50;
+export const OPEN_ROOMS_MAX_LIMIT = 100;
+
+/** Opaque continuation token for room discovery: `createdAt|id`. */
+export interface OpenRoomsCursor {
+  createdAt: Date;
+  id: string;
+}
+
+export function encodeOpenRoomsCursor(cursor: OpenRoomsCursor): string {
+  return `${cursor.createdAt.toISOString()}|${cursor.id}`;
+}
+
+export function decodeOpenRoomsCursor(raw: string): OpenRoomsCursor {
+  const separator = raw.lastIndexOf('|');
+  if (separator <= 0) {
+    throw new BadRequestException('Invalid cursor');
+  }
+  const createdAt = new Date(raw.slice(0, separator));
+  const id = raw.slice(separator + 1);
+  if (Number.isNaN(createdAt.getTime()) || !id) {
+    throw new BadRequestException('Invalid cursor');
+  }
+  return { createdAt, id };
+}
+
+/** One page of open rooms plus the cursor for the next page, if any. */
+export interface OpenRoomsPage {
+  rooms: OpenRoom[];
+  nextCursor: string | null;
+}
 
 /** A room waiting in its lobby with a free seat. */
 export interface OpenRoom {
@@ -317,8 +347,11 @@ export class GameService {
    * listing is one read regardless of how many rooms share a host, instead of
    * one `users` lookup per room.
    */
-  async listOpenRooms(): Promise<OpenRoom[]> {
-    const rows = await this.sessionsRepository
+  async listOpenRooms(
+    { cursor, limit = OPEN_ROOMS_DEFAULT_LIMIT }: { cursor?: string; limit?: number } = {},
+  ): Promise<OpenRoomsPage> {
+    const take = Math.min(Math.max(limit, 1), OPEN_ROOMS_MAX_LIMIT);
+    const query = this.sessionsRepository
       .createQueryBuilder('session')
       .leftJoin('users', 'host', 'host.id = session.playerIds[1]')
       .select('session.id', 'id')
@@ -331,9 +364,21 @@ export class GameService {
       .andWhere('session.status = :status', { status: GameSessionStatus.WAITING })
       .andWhere('cardinality(session.playerIds) < COALESCE(session.maxPlayers, :seats)', {
         seats: DEFAULT_ROOM_MAX_PLAYERS,
-      })
+      });
+
+    if (cursor) {
+      const { createdAt, id } = decodeOpenRoomsCursor(cursor);
+      // Keyset pagination: `id` breaks ties so equal timestamps never repeat or skip.
+      query.andWhere('(session.createdAt, session.id) < (:cursorCreatedAt, :cursorId)', {
+        cursorCreatedAt: createdAt,
+        cursorId: id,
+      });
+    }
+
+    const rows = await query
       .orderBy('session.createdAt', 'DESC')
-      .limit(OPEN_ROOMS_LIMIT)
+      .addOrderBy('session.id', 'DESC')
+      .limit(take + 1)
       .getRawMany<{
         id: string;
         hostUserId: string;
@@ -343,7 +388,9 @@ export class GameService {
         createdAt: Date;
       }>();
 
-    return rows.map((row) => ({
+    const hasMore = rows.length > take;
+    const page = hasMore ? rows.slice(0, take) : rows;
+    const rooms = page.map((row) => ({
       id: row.id,
       hostUserId: row.hostUserId,
       hostUsername: row.hostUsername ?? '',
@@ -351,6 +398,11 @@ export class GameService {
       maxPlayers: Number(row.maxPlayers),
       createdAt: row.createdAt,
     }));
+    const last = page[page.length - 1];
+    const nextCursor =
+      hasMore && last ? encodeOpenRoomsCursor({ createdAt: last.createdAt, id: last.id }) : null;
+
+    return { rooms, nextCursor };
   }
 
   /**

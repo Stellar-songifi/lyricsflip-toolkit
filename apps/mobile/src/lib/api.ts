@@ -85,6 +85,12 @@ export interface OpenRoom {
   createdAt: string;
 }
 
+/** One page of open rooms; `nextCursor` is null on the last page. */
+export interface OpenRoomsPage {
+  rooms: OpenRoom[];
+  nextCursor: string | null;
+}
+
 export interface DailyView {
   date: string;
   totalPoints: number;
@@ -223,8 +229,12 @@ export function createApi(
     game: {
       create: (mode: 'solo' | 'room') => request<GameSession>('POST', '/game/sessions', { mode }),
       join: (id: string) => request<GameSession>('POST', `/game/sessions/${id}/join`),
-      /** Rooms in their lobby with a free seat. */
-      rooms: () => request<OpenRoom[]>('GET', '/game/rooms'),
+      /** Rooms in their lobby with a free seat, one cursor-paged page at a time. */
+      rooms: (cursor?: string) =>
+        request<OpenRoomsPage>(
+          'GET',
+          cursor ? `/game/rooms?cursor=${encodeURIComponent(cursor)}` : '/game/rooms',
+        ),
       /** Host only: closes the lobby and starts play. */
       start: (id: string) => request<GameSession>('POST', `/game/sessions/${id}/start`),
       get: (id: string) => request<GameSession>('GET', `/game/sessions/${id}`),

@@ -12,18 +12,37 @@ export default function Rooms() {
   const { api } = useSession();
   const router = useRouter();
   const [rooms, setRooms] = useState<OpenRoom[] | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [roomId, setRoomId] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [listError, setListError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
-      setRooms(await api.game.rooms());
+      const page = await api.game.rooms();
+      setRooms(page.rooms);
+      setNextCursor(page.nextCursor);
       setListError(null);
     } catch (err) {
       setListError((err as Error).message);
     }
   }, [api]);
+
+  async function loadMore() {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const page = await api.game.rooms(nextCursor);
+      setRooms((current) => [...(current ?? []), ...page.rooms]);
+      setNextCursor(page.nextCursor);
+      setListError(null);
+    } catch (err) {
+      setListError((err as Error).message);
+    } finally {
+      setLoadingMore(false);
+    }
+  }
 
   useEffect(() => {
     void refresh();
@@ -73,6 +92,14 @@ export default function Rooms() {
             />
           ))
         )}
+        {nextCursor ? (
+          <Button
+            label={loadingMore ? 'Loading more…' : 'Load more rooms'}
+            variant="secondary"
+            onPress={() => void loadMore()}
+            disabled={loadingMore}
+          />
+        ) : null}
       </ScrollView>
       <ErrorText>{listError}</ErrorText>
       <TextInput

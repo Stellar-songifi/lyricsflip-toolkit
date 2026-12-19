@@ -3,7 +3,7 @@ import { ApiBearerAuth, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import { GameService } from './game.service';
 import { CreateSessionDto } from './dto/create-session.dto';
 import { SubmitGuessDto } from './dto/submit-guess.dto';
-import { GameSessionResponseDto, OpenRoomResponseDto } from './dto/game-session.dto';
+import { GameSessionResponseDto, OpenRoomsPageResponseDto } from './dto/game-session.dto';
 import { GameSessionResponseDto, MatchHistoryEntryDto } from './dto/game-session.dto';
 import { HistoryQueryDto } from './dto/history-query.dto';
 import { GameMode } from './entities/game-session.entity';
@@ -47,11 +47,15 @@ export class GameController {
     return this.gameService.startRoom(id, userId);
   }
 
-  /** Rooms waiting in their lobby with a free seat, newest first. */
+  /** Rooms waiting in their lobby with a free seat, newest first, cursor-paged. */
   @Get('rooms')
-  @ApiOkResponse({ type: [OpenRoomResponseDto] })
-  listRooms() {
-    return this.gameService.listOpenRooms();
+  @ApiOkResponse({ type: OpenRoomsPageResponseDto })
+  listRooms(@Query('cursor') cursor?: string, @Query('limit') limit?: string) {
+    const parsedLimit = limit === undefined ? undefined : Number(limit);
+    if (parsedLimit !== undefined && (!Number.isInteger(parsedLimit) || parsedLimit < 1)) {
+      throw new BadRequestException('limit must be a positive integer');
+    }
+    return this.gameService.listOpenRooms({ cursor, limit: parsedLimit });
   }
 
   /** Past matches for the signed-in player (issue #126). */

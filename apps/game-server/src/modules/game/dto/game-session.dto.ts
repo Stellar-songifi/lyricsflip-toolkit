@@ -87,6 +87,21 @@ export class OpenRoomResponseDto {
 
   @ApiProperty({ type: String, format: 'date-time' })
   createdAt: Date;
+}
+
+/** One page of open rooms, as `GET /game/rooms` returns it. */
+export class OpenRoomsPageResponseDto {
+  @ApiProperty({ type: [OpenRoomResponseDto] })
+  rooms: OpenRoomResponseDto[];
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: 'Pass as `cursor` to fetch the next page; null on the last page.',
+  })
+  nextCursor: string | null;
+}
+
 /** A past session as `GET /game/history` returns it. */
 export class MatchHistoryEntryDto extends GameSessionResponseDto {
   @ApiProperty({
