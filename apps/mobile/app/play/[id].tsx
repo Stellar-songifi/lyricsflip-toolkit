@@ -14,7 +14,7 @@ export default function Play() {
   const { api, user, refreshUser } = useSession();
   const [startError, setStartError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
-  const { session, lyric, outcome, streak, error, guess, refresh } = usePlaySession(id);
+  const { session, lyric, outcome, streak, error, guess, refresh, answered } = usePlaySession(id);
 
   useEffect(() => {
     if (session?.status === 'finished') {
@@ -67,7 +67,8 @@ export default function Play() {
         {session?.mode === 'room' ? ` · ${session.playerIds.length} players` : ''}
       </Body>
       {lyric ? <LyricCard lyric={lyric} outcome={outcome} /> : <Body muted>Loading…</Body>}
-      <GuessForm onGuess={guess} disabled={session?.status !== 'active'} />
+      <GuessForm onGuess={guess} disabled={session?.status !== 'active' || answered} />
+      {answered ? <Body muted>Waiting for other players…</Body> : null}
       {session?.mode === 'room' ? (
         <Button label="Share room id" variant="secondary" onPress={() => void Share.share({ message: session.id })} />
       ) : null}

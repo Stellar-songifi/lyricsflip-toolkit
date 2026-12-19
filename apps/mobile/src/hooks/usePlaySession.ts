@@ -31,6 +31,7 @@ export function usePlaySession(sessionId: string | undefined, pollMs = 2000) {
   const [outcome, setOutcome] = useState<GuessOutcome | null>(null);
   const [streak, setStreak] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [answered, setAnswered] = useState(false);
   const lastRound = useRef<number | null>(null);
   const lastScores = useRef<Record<string, number> | null>(null);
   const [appActive, setAppActive] = useState(AppState.currentState === 'active');
@@ -50,6 +51,13 @@ export function usePlaySession(sessionId: string | undefined, pollMs = 2000) {
       if (next.status === 'active' && next.currentRound !== lastRound.current) {
         lastRound.current = next.currentRound;
         setLyric(await api.game.lyric(sessionId));
+        // A new round clears the lock; the server's flag covers a refresh
+        // where the round has not advanced yet.
+        setAnswered(next.answered === true);
+      } else if (next.status !== 'active') {
+        setAnswered(false);
+      } else {
+        setAnswered(next.answered === true);
       }
     } catch (err) {
       setError((err as Error).message);
@@ -91,6 +99,9 @@ export function usePlaySession(sessionId: string | undefined, pollMs = 2000) {
         if (result.nextLyric) {
           lastRound.current = (lastRound.current ?? 0) + 1;
           setLyric(result.nextLyric);
+          setAnswered(false);
+        } else {
+          setAnswered(true);
         }
         await refresh();
       } catch (err) {
@@ -100,5 +111,5 @@ export function usePlaySession(sessionId: string | undefined, pollMs = 2000) {
     [api, sessionId, refresh],
   );
 
-  return { session, lyric, outcome, streak, error, guess, refresh, online };
+  return { session, lyric, outcome, streak, error, guess, refresh, online, answered };
 }

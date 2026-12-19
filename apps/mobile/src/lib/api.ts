@@ -38,6 +38,8 @@ export interface GameSession {
   currentRound: number;
   totalRounds: number;
   scores: Record<string, number>;
+  /** True when this player has answered the current round and is waiting. */
+  answered?: boolean;
   createdAt?: string;
 }
 
