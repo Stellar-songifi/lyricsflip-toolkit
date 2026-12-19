@@ -22,16 +22,18 @@ Sentry.init({
 
 /** Sends signed-out players to sign-in, and handles push registration and taps. */
 function Gate() {
-  const { user, ready, api } = useSession();
+  const { user, ready, restoring, api } = useSession();
   const segments = useSegments();
   const router = useRouter();
 
   useEffect(() => {
-    if (!ready) return;
+    // While a stored session is being restored after an offline launch, hold
+    // the gate so the player is not sent to sign-in prematurely.
+    if (!ready || restoring) return;
     const onSignIn = segments[0] === 'sign-in';
     if (!user && !onSignIn) router.replace('/sign-in');
     if (user && onSignIn) router.replace('/');
-  }, [ready, user, segments, router]);
+  }, [ready, restoring, user, segments, router]);
 
   useEffect(() => {
     if (!user) return;
