@@ -37,6 +37,24 @@ export interface RoundAnswer {
 }
 
 /**
+ * The graded fields of the card dealt for the current round, captured when it
+ * was dealt (issue #305). Scoring and the reveal read this snapshot rather than
+ * the live `lyrics` row, so a catalog edit mid-round can't change the answer
+ * current players are being graded against. Newly dealt cards snapshot the
+ * latest revision.
+ */
+export interface ActiveCardSnapshot {
+  id: string;
+  snippet: string;
+  artist: string;
+  title: string;
+  genre: string;
+  decade: number;
+  difficulty: string;
+  aliases: string[];
+}
+
+/**
  * A game session. Rounds live only in Postgres — there is no on-chain copy
  * of game state; the chain only holds stakes (see `contracts/pvp-escrow`).
  */
@@ -63,6 +81,15 @@ export class GameSession {
 
   @Column({ type: 'uuid', nullable: true })
   currentLyricId: string | null;
+
+  /**
+   * Snapshot of the graded fields of the card dealt for the current round
+   * (issue #305). `null` before the first card is dealt and after the session
+   * finishes; older rows dealt before the snapshot existed fall back to the
+   * live lyric row.
+   */
+  @Column({ type: 'jsonb', nullable: true, default: null })
+  currentCard: ActiveCardSnapshot | null;
 
   @Column({ default: 0 })
   currentRound: number;
