@@ -388,14 +388,12 @@ export class GameService {
       skip: (page - 1) * take,
       take,
     });
-  }
 
-    return sessions.map((session) =>
-      Object.assign(session, {
-        result: matchResultFor(session, userId),
-        score: session.scores[userId] ?? 0,
-      }),
-    );
+    return sessions.map((session) => ({
+      ...session,
+      result: matchResultFor(session, userId),
+      score: session.scores[userId] ?? 0,
+    }));
   }
 
   /** The session, only if the user is one of its players. */
