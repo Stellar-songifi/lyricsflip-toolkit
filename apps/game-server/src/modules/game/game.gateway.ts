@@ -13,7 +13,7 @@ import {
   WsException,
 } from '@nestjs/websockets';
 import { BaseWsExceptionFilter } from '@nestjs/websockets';
-import { IsString, IsUUID, MaxLength } from 'class-validator';
+import { IsInt, IsOptional, IsString, IsUUID, MaxLength, Min } from 'class-validator';
 import { Server, Socket } from 'socket.io';
 import { GameService } from './game.service';
 import type { JwtPayload } from '../auth/strategies/jwt.strategy';
@@ -30,6 +30,12 @@ class SubmitGuessPayload {
   @IsString()
   @MaxLength(200)
   guess: string;
+
+  /** The round the client was showing when it submitted (issue #294). */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  round?: number;
 }
 
 class AuthPayload {
@@ -132,7 +138,12 @@ export class GameGateway implements OnGatewayConnection {
   @SubscribeMessage('submitGuess')
   async handleSubmitGuess(@MessageBody() payload: SubmitGuessPayload, @ConnectedSocket() client: Socket) {
     const userId = this.userId(client);
-    const result = await this.gameService.submitGuess(payload.sessionId, userId, payload.guess);
+    const result = await this.gameService.submitGuess(
+      payload.sessionId,
+      userId,
+      payload.guess,
+      payload.round,
+    );
     const waitingForOpponent = result.waitingForOpponent === true;
     client.emit('guessResult', { ...result, waitingForOpponent });
     this.server.to(payload.sessionId).emit('scoreUpdate', {

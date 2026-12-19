@@ -510,7 +510,12 @@ export class GameService {
    * player who has already answered the current round is rejected with
    * `400 Already answered` until the round advances.
    */
-  async submitGuess(sessionId: string, userId: string, guessText: string): Promise<GuessResult> {
+  async submitGuess(
+    sessionId: string,
+    userId: string,
+    guessText: string,
+    expectedRound?: number,
+  ): Promise<GuessResult> {
     const locked = await this.sessionsRepository.manager.transaction(async (manager) => {
       const session = await this.lockSession(manager, sessionId);
       if (session.status !== GameSessionStatus.ACTIVE) {
@@ -521,6 +526,18 @@ export class GameService {
       }
       if (!session.playerIds.includes(userId)) {
         throw new BadRequestException('Player is not part of this session');
+      }
+      // A guess is bound to the round the client was showing. A stale request
+      // (the round already advanced) is rejected without touching the current
+      // round, and the client is told which round to reload (issue #294).
+      if (expectedRound !== undefined && expectedRound !== session.currentRound) {
+        throw new ConflictException({
+          statusCode: 409,
+          error: 'Conflict',
+          message: 'Round has already advanced; reload the current card',
+          code: 'STALE_ROUND',
+          currentRound: session.currentRound,
+        });
       }
 
       const isExpired = this.now() > deadlineOf(session);

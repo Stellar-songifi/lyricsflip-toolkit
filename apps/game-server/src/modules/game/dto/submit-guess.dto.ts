@@ -1,4 +1,4 @@
-import { IsString, IsUUID, MaxLength } from 'class-validator';
+import { IsInt, IsOptional, IsString, IsUUID, MaxLength, Min } from 'class-validator';
 
 export class SubmitGuessDto {
   @IsUUID()
@@ -7,6 +7,12 @@ export class SubmitGuessDto {
   @IsString()
   @MaxLength(200)
   guess: string;
+
+  /** The round the client was showing when it submitted (issue #294). */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  round?: number;
 }
 
 export class SessionPayloadDto {
@@ -21,4 +27,10 @@ export class SubmitGuessPayloadDto {
   @IsString()
   @MaxLength(200)
   guess: string;
+
+  /** The round the client was showing when it submitted (issue #294). */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  round?: number;
 }
