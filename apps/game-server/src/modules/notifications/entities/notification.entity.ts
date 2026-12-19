@@ -22,6 +22,16 @@ export class Notification {
   @Column({ default: false })
   read: boolean;
 
+  /** Push delivery state, decoupled from the inbox row. */
+  @Column({ default: 'pending' })
+  pushStatus: 'pending' | 'sent' | 'skipped' | 'failed';
+
+  @Column({ default: 0 })
+  pushAttempts: number;
+
+  @Column({ type: 'text', nullable: true })
+  pushError: string | null;
+
   @CreateDateColumn()
   createdAt: Date;
 }

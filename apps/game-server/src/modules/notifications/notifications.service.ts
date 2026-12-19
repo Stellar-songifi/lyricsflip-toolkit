@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { Cron, CronExpression } from '@nestjs/schedule';
 import { OnEvent } from '@nestjs/event-emitter';
 import { Repository } from 'typeorm';
 import { PvpEvent, fromStroops } from '@lyricsflip-toolkit/server';
@@ -30,12 +31,67 @@ export class NotificationsService {
     data: Record<string, unknown> | null = null,
   ): Promise<Notification> {
     const saved = await this.notificationsRepository.save(
-      this.notificationsRepository.create({ userId, type, message, data }),
+      this.notificationsRepository.create({
+        userId,
+        type,
+        message,
+        data,
+        pushStatus: PUSHED.has(type) ? 'pending' : 'skipped',
+      }),
     );
     if (PUSHED.has(type)) {
-      await this.pushService.sendToUser(userId, 'LyricsFlip', message, { type, ...(data ?? {}) });
+      // Delivery is decoupled from the inbox save: a device lookup or transport
+      // failure must never surface to the caller once the row is stored.
+      void this.deliver(saved.id).catch((err: unknown) => {
+        this.logger.warn(`push delivery failed for notification=${saved.id}: ${String(err)}`);
+      });
     }
     return saved;
+  }
+
+  /**
+   * Attempts push delivery for a stored notification, keyed by its original id.
+   * Safe to retry: the inbox row is never re-created, only its delivery state updated.
+   */
+  async deliver(notificationId: string): Promise<void> {
+    const notification = await this.notificationsRepository.findOne({ where: { id: notificationId } });
+    if (!notification || notification.pushStatus === 'sent' || notification.pushStatus === 'skipped') return;
+    try {
+      await this.pushService.sendToUser(notification.userId, 'LyricsFlip', notification.message, {
+        type: notification.type,
+        ...(notification.data ?? {}),
+      });
+      await this.notificationsRepository.update(
+        { id: notificationId },
+        { pushStatus: 'sent', pushAttempts: notification.pushAttempts + 1, pushError: null },
+      );
+    } catch (err) {
+      await this.notificationsRepository.update(
+        { id: notificationId },
+        { pushStatus: 'failed', pushAttempts: notification.pushAttempts + 1, pushError: String(err) },
+      );
+      throw err;
+    }
+  }
+
+  /** Retries pending/failed push deliveries. */
+  @Cron(CronExpression.EVERY_MINUTE)
+  async retryPendingPushes(limit = 50): Promise<number> {
+    const pending = await this.notificationsRepository.find({
+      where: [{ pushStatus: 'pending' }, { pushStatus: 'failed' }],
+      order: { createdAt: 'ASC' },
+      take: limit,
+    });
+    let delivered = 0;
+    for (const notification of pending) {
+      try {
+        await this.deliver(notification.id);
+        delivered += 1;
+      } catch (err) {
+        this.logger.warn(`push retry failed for notification=${notification.id}: ${String(err)}`);
+      }
+    }
+    return delivered;
   }
 
   findForUser(
