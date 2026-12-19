@@ -105,15 +105,12 @@ export class SettlementSweeperService implements OnApplicationBootstrap, OnModul
             .filter(Boolean);
         }
 
-        let scores: Record<string, number> = {};
-        if (typeof row.scores === 'string') {
-          try {
-            scores = JSON.parse(row.scores);
-          } catch {
-            scores = {};
-          }
-        } else if (row.scores && typeof row.scores === 'object') {
-          scores = row.scores;
+        const scores = parseScores(row.scores);
+        if (!scores) {
+          this.logger.warn(
+            `Settlement sweeper skipped session ${row.id}: malformed scores payload`,
+          );
+          continue;
         }
 
         const result = headToHeadResult(playerIds, scores);
@@ -135,4 +132,27 @@ export class SettlementSweeperService implements OnApplicationBootstrap, OnModul
     }
     return settledInPass;
   }
+}
+
+/**
+ * Parses a stored `scores` column into a playerId -> number map. Returns null
+ * when the payload is malformed (unparseable JSON, non-object, or non-numeric
+ * values) so callers can report a diagnostic instead of settling a bogus draw.
+ */
+function parseScores(raw: unknown): Record<string, number> | null {
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const scores: Record<string, number> = {};
+  for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+    scores[key] = value;
+  }
+  return scores;
 }
