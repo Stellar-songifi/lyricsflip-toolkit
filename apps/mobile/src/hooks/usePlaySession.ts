@@ -10,6 +10,14 @@ function scoresChanged(a: Record<string, number>, b: Record<string, number>): bo
   return [...new Set([...Object.keys(a), ...Object.keys(b)])].some((id) => (a[id] ?? 0) !== (b[id] ?? 0));
 }
 
+/** The outcome of the last guess, tied to the round it was answered on. */
+export interface LastAnswer {
+  round: number;
+  outcome: GuessOutcome;
+  points: number;
+  streak: number;
+}
+
 /**
  * Drives one game session over REST: loads the current lyric, submits
  * guesses (with haptics), and polls the session so shared rooms and
@@ -22,6 +30,7 @@ export function usePlaySession(sessionId: string | undefined, pollMs = 2000) {
   const [session, setSession] = useState<GameSession | null>(null);
   const [lyric, setLyric] = useState<PublicLyric | null>(null);
   const [outcome, setOutcome] = useState<GuessOutcome | null>(null);
+  const [lastAnswer, setLastAnswer] = useState<LastAnswer | null>(null);
   const [streak, setStreak] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const lastRound = useRef<number | null>(null);
@@ -39,6 +48,8 @@ export function usePlaySession(sessionId: string | undefined, pollMs = 2000) {
       setSession(next);
       if (next.status === 'active' && next.currentRound !== lastRound.current) {
         lastRound.current = next.currentRound;
+        // A new card starts neutral: drop the previous round's card feedback.
+        setOutcome(null);
         setLyric(await api.game.lyric(sessionId));
       }
     } catch (err) {
@@ -64,13 +75,23 @@ export function usePlaySession(sessionId: string | undefined, pollMs = 2000) {
       setError(null);
       try {
         const result = await api.game.guess(sessionId, text);
-        setOutcome(result.outcome);
+        const answeredRound = lastRound.current ?? 0;
+        setLastAnswer({
+          round: answeredRound,
+          outcome: result.outcome,
+          points: result.pointsAwarded,
+          streak: result.streak,
+        });
         setStreak(result.streak);
         hapticForOutcome(result.outcome);
         announceGuessResult(result.outcome, result.pointsAwarded, result.streak);
         if (result.nextLyric) {
-          lastRound.current = (lastRound.current ?? 0) + 1;
+          lastRound.current = answeredRound + 1;
+          // The new card is neutral; the summary above keeps the last result.
+          setOutcome(null);
           setLyric(result.nextLyric);
+        } else {
+          setOutcome(result.outcome);
         }
         await refresh();
       } catch (err) {
@@ -80,5 +101,5 @@ export function usePlaySession(sessionId: string | undefined, pollMs = 2000) {
     [api, sessionId, refresh],
   );
 
-  return { session, lyric, outcome, streak, error, guess, refresh, online };
+  return { session, lyric, outcome, lastAnswer, streak, error, guess, refresh, online };
 }

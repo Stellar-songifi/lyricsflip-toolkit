@@ -9,6 +9,7 @@ import { registerForPush } from './push';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
 
 const TOKEN_KEY = 'lyricsflip.jwt';
+const REFRESH_TOKEN_KEY = 'lyricsflip.refresh-token';
 const PUSH_TOKEN_KEY = 'lyricsflip.push-token';
 
 interface Session {
@@ -29,6 +30,8 @@ const SessionContext = createContext<Session | null>(null);
  */
 export function SessionProvider({ children }: { children: ReactNode }) {
   const token = useRef<string | null>(null);
+  const refreshToken = useRef<string | null>(null);
+  const renewal = useRef<Promise<boolean> | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [wallet, setWallet] = useState<Keypair | null>(null);
   const [ready, setReady] = useState(false);
@@ -40,7 +43,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const clearSession = useCallback(async () => {
     token.current = null;
-    await secureStore.delete(TOKEN_KEY);
+    refreshToken.current = null;
+    await Promise.all([
+      secureStore.delete(TOKEN_KEY).catch(() => undefined),
+      secureStore.delete(REFRESH_TOKEN_KEY).catch(() => undefined),
+    ]);
     setUser(null);
     // Gate in app/_layout.tsx sends a null user to /sign-in.
   }, []);
@@ -53,6 +60,31 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         // A 401 means the JWT is gone: drop it so the player is signed out and
         // routed back to sign-in instead of retrying a dead token on every call.
         onUnauthorized: () => void clearSession(),
+        // Concurrent 401s share one renewal; the server rotates the refresh
+        // token, so a second parallel call would revoke the family.
+        refreshToken: () => {
+          if (!renewal.current) {
+            renewal.current = (async () => {
+              const stored = refreshToken.current;
+              if (!stored) return false;
+              try {
+                const next = await api.auth.refresh(stored);
+                token.current = next.accessToken;
+                refreshToken.current = next.refreshToken;
+                await Promise.all([
+                  secureStore.set(TOKEN_KEY, next.accessToken),
+                  secureStore.set(REFRESH_TOKEN_KEY, next.refreshToken),
+                ]);
+                return true;
+              } catch {
+                return false;
+              } finally {
+                renewal.current = null;
+              }
+            })();
+          }
+          return renewal.current;
+        },
       }),
     [clearSession],
   );
@@ -66,9 +98,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       try {
         setWallet(await loadOrCreateWallet(secureStore));
         token.current = await secureStore.get(TOKEN_KEY);
+        refreshToken.current = await secureStore.get(REFRESH_TOKEN_KEY);
         if (token.current) await refreshUser();
       } catch {
         token.current = null;
+        refreshToken.current = null;
       } finally {
         setReady(true);
       }
@@ -83,9 +117,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (FRIENDBOT_URL) await fundWithFriendbot(keypair.publicKey());
     const challenge = await api.auth.challenge(keypair.publicKey());
     const signed = signEnvelope(keypair, challenge.transactionXdr, challenge.networkPassphrase);
-    const { accessToken, user: signedIn } = await api.auth.verify(keypair.publicKey(), signed);
+    const { accessToken, refreshToken: nextRefresh, user: signedIn } = await api.auth.verify(
+      keypair.publicKey(),
+      signed,
+    );
     token.current = accessToken;
-    await secureStore.set(TOKEN_KEY, accessToken);
+    refreshToken.current = nextRefresh;
+    await Promise.all([
+      secureStore.set(TOKEN_KEY, accessToken),
+      secureStore.set(REFRESH_TOKEN_KEY, nextRefresh),
+    ]);
     setWallet(keypair);
     setUser(signedIn);
     // Register for push and persist the token so signOut can unregister
@@ -100,6 +141,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       await api.push.unregister(pushToken).catch(() => undefined);
       await secureStore.delete(PUSH_TOKEN_KEY);
     }
+    const storedRefresh = refreshToken.current;
+    if (storedRefresh) await api.auth.logout(storedRefresh).catch(() => undefined);
     await clearSession();
   }, [api, clearSession]);
 
