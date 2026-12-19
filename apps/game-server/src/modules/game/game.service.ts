@@ -310,33 +310,47 @@ export class GameService {
     });
   }
 
-  /** Rooms still in their lobby with a free seat, newest first. */
+  /**
+   * Rooms still in their lobby with a free seat, newest first.
+   *
+   * The host's username is joined in the same statement (issue #297): the
+   * listing is one read regardless of how many rooms share a host, instead of
+   * one `users` lookup per room.
+   */
   async listOpenRooms(): Promise<OpenRoom[]> {
-    const rooms = await this.sessionsRepository
+    const rows = await this.sessionsRepository
       .createQueryBuilder('session')
+      .leftJoin('users', 'host', 'host.id = session.playerIds[1]')
+      .select('session.id', 'id')
+      .addSelect('session.playerIds[1]', 'hostUserId')
+      .addSelect('host.username', 'hostUsername')
+      .addSelect('cardinality(session.playerIds)::int', 'playerCount')
+      .addSelect('COALESCE(session.maxPlayers, :seats)::int', 'maxPlayers')
+      .addSelect('session.createdAt', 'createdAt')
       .where('session.mode = :mode', { mode: GameMode.ROOM })
       .andWhere('session.status = :status', { status: GameSessionStatus.WAITING })
       .andWhere('cardinality(session.playerIds) < COALESCE(session.maxPlayers, :seats)', {
         seats: DEFAULT_ROOM_MAX_PLAYERS,
       })
       .orderBy('session.createdAt', 'DESC')
-      .take(OPEN_ROOMS_LIMIT)
-      .getMany();
+      .limit(OPEN_ROOMS_LIMIT)
+      .getRawMany<{
+        id: string;
+        hostUserId: string;
+        hostUsername: string | null;
+        playerCount: number;
+        maxPlayers: number;
+        createdAt: Date;
+      }>();
 
-    return Promise.all(
-      rooms.map(async (room) => {
-        const hostUserId = room.playerIds[0];
-        const host = await this.usersService.findById(hostUserId);
-        return {
-          id: room.id,
-          hostUserId,
-          hostUsername: host.username,
-          playerCount: room.playerIds.length,
-          maxPlayers: room.maxPlayers ?? DEFAULT_ROOM_MAX_PLAYERS,
-          createdAt: room.createdAt,
-        };
-      }),
-    );
+    return rows.map((row) => ({
+      id: row.id,
+      hostUserId: row.hostUserId,
+      hostUsername: row.hostUsername ?? '',
+      playerCount: Number(row.playerCount),
+      maxPlayers: Number(row.maxPlayers),
+      createdAt: row.createdAt,
+    }));
   }
 
   /**
