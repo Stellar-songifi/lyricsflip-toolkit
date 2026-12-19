@@ -1,9 +1,14 @@
-import { Body, Controller, Get, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { IsString, IsUUID, MaxLength } from 'class-validator';
+import { Type } from 'class-transformer';
+import { IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUserId } from '../auth/decorators/current-user.decorator';
-import { DailyService } from './daily.service';
+import {
+  DAILY_LEADERBOARD_DEFAULT_LIMIT,
+  DAILY_LEADERBOARD_MAX_LIMIT,
+  DailyService,
+} from './daily.service';
 
 class DailyGuessDto {
   @IsUUID()
@@ -12,6 +17,19 @@ class DailyGuessDto {
   @IsString()
   @MaxLength(200)
   guess: string;
+}
+
+/**
+ * `limit` is optional; anything that is not an integer in [1, 100] is rejected
+ * with a 400 by the global ValidationPipe. Omitted means the default (20).
+ */
+class DailyLeaderboardQueryDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(DAILY_LEADERBOARD_MAX_LIMIT)
+  limit?: number = DAILY_LEADERBOARD_DEFAULT_LIMIT;
 }
 
 @ApiTags('daily')
@@ -32,7 +50,7 @@ export class DailyController {
   }
 
   @Get('leaderboard')
-  leaderboard() {
-    return this.daily.leaderboard();
+  leaderboard(@Query() query: DailyLeaderboardQueryDto) {
+    return this.daily.leaderboard(undefined, query.limit);
   }
 }

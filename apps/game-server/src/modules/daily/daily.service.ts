@@ -10,6 +10,9 @@ import { GuessOutcome, scoreLyricGuess } from '../game/scoring';
 import { pickDeterministic, utcDay } from './daily-seed';
 
 export const DAILY_LYRIC_COUNT = 5;
+/** Default and maximum page size for the daily standings leaderboard. */
+export const DAILY_LEADERBOARD_DEFAULT_LIMIT = 20;
+export const DAILY_LEADERBOARD_MAX_LIMIT = 100;
 /** How many previous days' picks to keep out of today's pool. */
 export const DAILY_RECENT_DAYS = 7;
 
@@ -144,7 +147,19 @@ export class DailyService {
     await this.users.updateDailyStreak(userId, newStreak, date);
   }
 
-  async leaderboard(date = utcDay(), limit = 20) {
+  /**
+   * Today's standings, ordered deterministically: summed points descending,
+   * then username ascending, then userId ascending. The username/userId
+   * tie-breaks make repeated reads return the same ordered users even when a
+   * tied group spans the final visible place.
+   *
+   * `limit` is clamped to [1, DAILY_LEADERBOARD_MAX_LIMIT]; non-finite or
+   * non-numeric values fall back to DAILY_LEADERBOARD_DEFAULT_LIMIT.
+   */
+  async leaderboard(date = utcDay(), limit: number = DAILY_LEADERBOARD_DEFAULT_LIMIT) {
+    const safeLimit = Number.isFinite(limit)
+      ? Math.min(Math.max(Math.trunc(limit), 1), DAILY_LEADERBOARD_MAX_LIMIT)
+      : DAILY_LEADERBOARD_DEFAULT_LIMIT;
     return this.attempts
       .createQueryBuilder('a')
       .select('a.userId', 'userId')
@@ -155,7 +170,9 @@ export class DailyService {
       .groupBy('a.userId')
       .addGroupBy('u.username')
       .orderBy('points', 'DESC')
-      .limit(Math.min(limit, 100))
+      .addOrderBy('u.username', 'ASC')
+      .addOrderBy('a.userId', 'ASC')
+      .limit(safeLimit)
       .getRawMany<{ userId: string; username: string; points: number }>();
   }
 }
