@@ -21,10 +21,25 @@ export class PushService {
     return EXPO_TOKEN.test(token);
   }
 
-  /** Registers a device for `userId`, moving it off any previous user. */
+  /**
+   * Registers a device for `userId`, moving it off any previous user.
+   *
+   * A single `INSERT ... ON CONFLICT ("token") DO UPDATE` keyed on the unique
+   * token constraint: the row is never deleted first, so a failed reassignment
+   * leaves the last committed registration intact, and concurrent registrations
+   * of the same token collapse onto one row instead of racing.
+   */
   async register(userId: string, token: string, platform: string): Promise<PushToken> {
-    await this.tokens.delete({ token });
-    return this.tokens.save(this.tokens.create({ userId, token, platform }));
+    const result = await this.tokens
+      .createQueryBuilder()
+      .insert()
+      .into(PushToken)
+      .values({ userId, token, platform })
+      .orUpdate(['userId', 'platform'], ['token'])
+      .returning('*')
+      .execute();
+    const row = (result.raw as PushToken[] | undefined)?.[0];
+    return row ?? this.tokens.create({ userId, token, platform });
   }
 
   async unregister(userId: string, token: string): Promise<void> {
@@ -67,6 +82,9 @@ export class PushService {
     const deadTokens: string[] = [];
     const processed = new Set<string>();
     for (const r of results) {
+      // A receipt that came back as an error (timeout, HTTP failure, ...) is left
+      // pending so the next sweep retries it.
+      if (r.status === 'error') continue;
       processed.add(r.id);
       if (r.details?.error === 'DeviceNotRegistered') {
         const row = pending.find((p) => p.receiptId === r.id);
@@ -74,6 +92,6 @@ export class PushService {
       }
     }
     if (deadTokens.length) await this.tokens.delete({ token: In(deadTokens) });
-    await this.receipts.delete({ receiptId: In([...processed]) });
+    if (processed.size) await this.receipts.delete({ receiptId: In([...processed]) });
   }
 }
