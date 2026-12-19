@@ -38,8 +38,10 @@ export function usePlaySession(sessionId: string | undefined, pollMs = 2000) {
       lastScores.current = next.scores;
       setSession(next);
       if (next.status === 'active' && next.currentRound !== lastRound.current) {
+        const nextLyric = await api.game.lyric(sessionId);
         lastRound.current = next.currentRound;
-        setLyric(await api.game.lyric(sessionId));
+        setLyric(nextLyric);
+        setError(null);
       }
     } catch (err) {
       setError((err as Error).message);
