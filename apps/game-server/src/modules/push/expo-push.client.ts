@@ -20,10 +20,20 @@ export interface PushTicket {
   error?: string;
 }
 
+/**
+ * A receipt lookup result. Only entries the provider actually answered for are
+ * present; ids missing from the response are still unknown and must be kept.
+ */
+export interface PushReceiptResult {
+  id: string;
+  status: string;
+  details?: { error?: string };
+}
+
 /** Sends pushes. Swappable so tests and local runs never reach Expo. */
 export abstract class PushTransport {
   abstract send(messages: PushMessage[]): Promise<PushTicket[]>;
-  async getReceipts(receiptIds: string[]): Promise<Array<{ id: string; status: string; details?: { error?: string } }>> {
+  async getReceipts(receiptIds: string[]): Promise<PushReceiptResult[]> {
     return receiptIds.map((id) => ({ id, status: 'ok' }));
   }
 }
@@ -37,9 +47,9 @@ export class ExpoPushTransport extends PushTransport {
     super();
   }
 
-  async getReceipts(receiptIds: string[]): Promise<Array<{ id: string; status: string; details?: { error?: string } }>> {
+  async getReceipts(receiptIds: string[]): Promise<PushReceiptResult[]> {
     if (receiptIds.length === 0) return [];
-    const out: Array<{ id: string; status: string; details?: { error?: string } }> = [];
+    const out: PushReceiptResult[] = [];
     for (let i = 0; i < receiptIds.length; i += BATCH) {
       const batch = receiptIds.slice(i, i + BATCH);
       try {
@@ -48,13 +58,19 @@ export class ExpoPushTransport extends PushTransport {
           headers: { 'content-type': 'application/json', accept: 'application/json' },
           body: JSON.stringify({ ids: batch }),
         });
+        if (!res.ok) {
+          this.logger.warn(`Expo receipt lookup failed with HTTP ${res.status}; keeping ${batch.length} receipt(s)`);
+          continue;
+        }
         const json = (await res.json()) as { data?: Record<string, { status: string; details?: { error?: string } }> };
         for (const id of batch) {
           const r = json.data?.[id];
-          out.push({ id, status: r?.status ?? 'error', details: r?.details });
+          // Absent ids are still unknown: leave them out so the sweeper keeps them.
+          if (!r) continue;
+          out.push({ id, status: r.status, details: r.details });
         }
-      } catch {
-        batch.forEach((id) => out.push({ id, status: 'error' }));
+      } catch (err) {
+        this.logger.warn(`Expo receipt lookup failed: ${(err as Error).message}; keeping ${batch.length} receipt(s)`);
       }
     }
     return out;

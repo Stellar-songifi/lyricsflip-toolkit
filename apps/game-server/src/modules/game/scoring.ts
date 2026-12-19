@@ -131,9 +131,18 @@ export interface ScoreOptions extends MatchOptions {
   timing?: AnswerTiming;
 }
 
+/** The components that add up to `points`, kept so a round recap can explain it. */
+export interface ScoreBreakdown {
+  base: number;
+  streak: number;
+  difficulty: number;
+  speed: number;
+}
+
 export interface ScoreResult {
   outcome: GuessOutcome;
   points: number;
+  breakdown: ScoreBreakdown;
 }
 
 export function scoreGuess(
@@ -149,9 +158,19 @@ export function scoreGuess(
   const streakBonus = isCorrect && currentStreak > 0 ? STREAK_BONUS : 0;
   // Added after the multiplier so MAX_SPEED_BONUS is the real cap.
   const timeBonus = isCorrect && options.timing ? speedBonus(options.timing) : 0;
-  const points = Math.round((base + streakBonus) * DIFFICULTY_MULTIPLIER[difficulty]) + timeBonus;
+  const multiplied = Math.round((base + streakBonus) * DIFFICULTY_MULTIPLIER[difficulty]);
+  const points = multiplied + timeBonus;
 
-  return { outcome, points };
+  return {
+    outcome,
+    points,
+    breakdown: {
+      base,
+      streak: streakBonus,
+      difficulty: multiplied - base - streakBonus,
+      speed: timeBonus,
+    },
+  };
 }
 
 /**

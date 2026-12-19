@@ -25,6 +25,7 @@ import {
 } from './entities/game-session.entity';
 import { UsersService } from '../users/users.service';
 import { GuessOutcome, scoreLyricGuess, SPEED_BONUS_ENABLED } from './scoring';
+import type { ScoreBreakdown } from './scoring';
 import type { AppConfig } from '../../config/configuration';
 import { RequestContext } from '../../config/request-context';
 
@@ -528,6 +529,7 @@ export class GameService {
       // A late guess counts as a miss and scores 0.
       let outcome = GuessOutcome.MISS;
       let points = 0;
+      let breakdown: ScoreBreakdown = { base: 0, streak: 0, difficulty: 0, speed: 0 };
       if (!isExpired) {
         const timing =
           SPEED_BONUS_ENABLED[session.mode] && session.currentLyricShownAt
@@ -536,12 +538,7 @@ export class GameService {
                 windowMs: session.roundSeconds * 1000,
               }
             : undefined;
-        ({ outcome, points } = scoreLyricGuess(guessText, lyric, streak, timing));
-        // A guess can name either the title or the artist — score against both
-        // and keep whichever classifies better.
-        const byTitle = scoreGuess(guessText, lyric.title, lyric.difficulty, streak);
-        const byArtist = scoreGuess(guessText, lyric.artist, lyric.difficulty, streak);
-        ({ outcome, points } = byArtist.points > byTitle.points ? byArtist : byTitle);
+        ({ outcome, points, breakdown } = scoreLyricGuess(guessText, lyric, streak, timing));
       }
 
       if (outcome === GuessOutcome.CORRECT) {
@@ -550,9 +547,7 @@ export class GameService {
         session.currentStreak[userId] = 0;
       }
       session.scores[userId] = (session.scores[userId] ?? 0) + points;
-
-      session.scores[userId] = (session.scores[userId] ?? 0) + points;
-      answersThisRound[userId] = { outcome, points };
+      answersThisRound[userId] = { outcome, points, breakdown };
       roundAnswers[roundKey] = answersThisRound;
       session.roundAnswers = roundAnswers;
 
