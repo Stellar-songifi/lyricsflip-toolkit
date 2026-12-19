@@ -407,6 +407,17 @@ export class GameService {
     return session;
   }
 
+  /**
+   * True when this player has already answered the current round but the
+   * round has not advanced yet because other players still owe an answer.
+   * Derived from persisted `roundAnswers`, so it survives a client refresh.
+   */
+  hasAnsweredCurrentRound(session: GameSession, userId: string): boolean {
+    if (session.status !== GameSessionStatus.ACTIVE) return false;
+    const answers = session.roundAnswers?.[String(session.currentRound)] ?? {};
+    return Boolean(answers[userId]);
+  }
+
   async getCurrentLyric(sessionId: string): Promise<PublicLyric> {
     const session = await this.getSession(sessionId);
     // Showing the card in the lobby would hand early joiners a head start.

@@ -54,6 +54,13 @@ export class GameSessionResponseDto {
   currentLyricShownAt: Date | null;
 
   @ApiProperty({
+    description:
+      'True when the requesting player has answered the current round and is waiting for others.',
+    example: false,
+  })
+  answered?: boolean;
+
+  @ApiProperty({
     type: Object,
     additionalProperties: { type: 'number' },
     description: 'Points per player id.',
