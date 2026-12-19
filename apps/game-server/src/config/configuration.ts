@@ -27,6 +27,11 @@ export interface AppConfig {
    */
   roundSeconds: number;
   /**
+   * Seconds an empty waiting room lobby may sit idle before it is closed.
+   * `ROOM_LOBBY_TTL_SECONDS`, default 900 (15 minutes).
+   */
+  roomLobbyTtlSeconds: number;
+  /**
    * Smallest and largest challenge stake, in stroops.
    * `MIN_STAKE_STROOPS` (default 1) and `MAX_STAKE_STROOPS` (default 10^13, one million units).
    */
@@ -211,6 +216,14 @@ export default (): AppConfig => {
     throw new Error(`ROUND_SECONDS must be a positive integer, got "${rawRoundSeconds}"`);
   }
 
+  const rawRoomLobbyTtlSeconds = process.env.ROOM_LOBBY_TTL_SECONDS ?? '900';
+  const roomLobbyTtlSeconds = Number(rawRoomLobbyTtlSeconds);
+  if (!Number.isInteger(roomLobbyTtlSeconds) || roomLobbyTtlSeconds < 1) {
+    throw new Error(
+      `ROOM_LOBBY_TTL_SECONDS must be a positive integer, got "${rawRoomLobbyTtlSeconds}"`,
+    );
+  }
+
   const stakeLimits = {
     minStroops: process.env.MIN_STAKE_STROOPS ?? '1',
     maxStroops: process.env.MAX_STAKE_STROOPS ?? '10000000000000',
@@ -244,6 +257,7 @@ export default (): AppConfig => {
     roundsPerSession,
     soloXpCap,
     roundSeconds,
+    roomLobbyTtlSeconds,
     stakeLimits,
     corsOrigin,
     swaggerEnabled,

@@ -107,6 +107,8 @@ export interface OpenRoom {
   playerCount: number;
   maxPlayers: number;
   createdAt: Date;
+  /** When an empty lobby is closed if nobody joins (issue #298). */
+  expiresAt: Date;
 }
 export type MatchResult = 'win' | 'loss' | 'draw' | 'completed' | 'cancelled';
 
@@ -309,6 +311,9 @@ export class GameService {
         if (session.status !== GameSessionStatus.WAITING) {
           throw new BadRequestException('This room has already started');
         }
+        if (this.isLobbyExpired(session)) {
+          throw new BadRequestException('This room has expired');
+        }
         if (session.playerIds.length >= (session.maxPlayers ?? DEFAULT_ROOM_MAX_PLAYERS)) {
           throw new BadRequestException('This room is full');
         }
@@ -364,7 +369,12 @@ export class GameService {
       .andWhere('session.status = :status', { status: GameSessionStatus.WAITING })
       .andWhere('cardinality(session.playerIds) < COALESCE(session.maxPlayers, :seats)', {
         seats: DEFAULT_ROOM_MAX_PLAYERS,
-      });
+      })
+      // An empty lobby past its TTL is closed, so it never shows up here (#298).
+      .andWhere(
+        '(cardinality(session.playerIds) > 1 OR session.createdAt > :lobbyCutoff)',
+        { lobbyCutoff: this.lobbyCutoff() },
+      );
 
     if (cursor) {
       const { createdAt, id } = decodeOpenRoomsCursor(cursor);
@@ -397,6 +407,7 @@ export class GameService {
       playerCount: Number(row.playerCount),
       maxPlayers: Number(row.maxPlayers),
       createdAt: row.createdAt,
+      expiresAt: this.lobbyExpiresAt(row.createdAt),
     }));
     const last = page[page.length - 1];
     const nextCursor =
@@ -416,6 +427,28 @@ export class GameService {
       { status: GameSessionStatus.ACTIVE, roundStartedAt: shownAt, currentLyricShownAt: shownAt },
     );
     return this.getSession(sessionId);
+  }
+
+  /**
+   * Closes empty waiting room lobbies older than the configured TTL (#298).
+   * Only rows still `waiting` with just the host seated are touched, so a room
+   * that started (or filled) before the sweep is left playable.
+   */
+  async closeExpiredLobbies(): Promise<number> {
+    const result = await this.primarySessions
+      .createQueryBuilder()
+      .update(GameSession)
+      .set({ status: GameSessionStatus.CANCELLED })
+      .where('mode = :mode', { mode: GameMode.ROOM })
+      .andWhere('status = :status', { status: GameSessionStatus.WAITING })
+      .andWhere('cardinality("playerIds") = 1')
+      .andWhere('"createdAt" <= :cutoff', { cutoff: this.lobbyCutoff() })
+      .execute();
+    const closed = result.affected ?? 0;
+    if (closed > 0) {
+      this.logger.log(`Closed ${closed} expired room lobby(ies)`);
+    }
+    return closed;
   }
 
   /** Cancels a session that hasn't started. A played session is left alone. */
