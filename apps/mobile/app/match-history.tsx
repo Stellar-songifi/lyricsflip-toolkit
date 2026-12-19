@@ -16,11 +16,15 @@ export default function MatchHistory() {
   const { api, user } = useSession();
   const router = useRouter();
   const [matches, setMatches] = useState<GameSession[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      setMatches(await api.game.history());
+      const page = await api.game.history();
+      setMatches(page.items);
+      setNextCursor(page.nextCursor);
       setError(null);
     } catch (err) {
       setError(
@@ -30,6 +34,25 @@ export default function MatchHistory() {
       );
     }
   }, [api]);
+
+  const loadMore = useCallback(async () => {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const page = await api.game.history({ cursor: nextCursor });
+      // Append by id so a row already shown is never duplicated.
+      setMatches((prev) => {
+        const seen = new Set(prev.map((m) => m.id));
+        return [...prev, ...page.items.filter((m) => !seen.has(m.id))];
+      });
+      setNextCursor(page.nextCursor);
+      setError(null);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [api, nextCursor, loadingMore]);
 
   useEffect(() => {
     void load();
@@ -71,6 +94,17 @@ export default function MatchHistory() {
             </Pressable>
           );
         })}
+        {nextCursor ? (
+          <Pressable
+            onPress={() => void loadMore()}
+            disabled={loadingMore}
+            accessibilityRole="button"
+            accessibilityLabel="Load more matches"
+            style={styles.row}
+          >
+            <Body muted>{loadingMore ? 'Loading…' : 'Load more'}</Body>
+          </Pressable>
+        ) : null}
         <ErrorText>{error}</ErrorText>
       </ScrollView>
     </Screen>

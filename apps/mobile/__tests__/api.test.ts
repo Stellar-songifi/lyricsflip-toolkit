@@ -142,6 +142,8 @@ describe('api client', () => {
     expect(fetchImpl.mock.calls[1][0]).toBe('http://server/notifications/n1/read');
     expect(fetchImpl.mock.calls[1][1].method).toBe('POST');
     await api.game.history();
-    expect(fetchImpl.mock.calls[2][0]).toBe('http://server/game/history');
+    expect(fetchImpl.mock.calls[2][0]).toBe('http://server/game/history/page');
+    await api.game.history({ cursor: 'c2' });
+    expect(fetchImpl.mock.calls[3][0]).toBe('http://server/game/history/page?cursor=c2');
   });
 });

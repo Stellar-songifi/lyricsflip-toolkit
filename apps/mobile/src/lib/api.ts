@@ -43,7 +43,7 @@ export interface GameSession {
 
 export interface Challenge {
   code: string;
-  status: 'pending' | 'accepted' | 'expired';
+  status: 'pending' | 'accepted' | 'expired' | 'cancelled';
   hostUserId: string;
   stakeAmount: string | null;
   gameSessionId: string | null;
@@ -106,6 +106,12 @@ export interface Notification {
 /** GET /notifications is an array today; #108 will add cursor pagination. */
 export type NotificationPage = Notification[] | { items: Notification[]; nextCursor: string | null };
 
+/** GET /game/history/page: a keyset page of past matches. */
+export interface MatchHistoryPage {
+  items: GameSession[];
+  nextCursor: string | null;
+}
+
 export interface LeaderboardEntry {
   id?: string;
   userId?: string;
@@ -113,6 +119,11 @@ export interface LeaderboardEntry {
   level?: string;
   xp?: number;
   points?: number;
+}
+
+/** The signed-in player's own placement, from GET /users/leaderboard/me. */
+export interface PersonalRankEntry extends LeaderboardEntry {
+  rank: number;
 }
 
 export class ApiError extends Error {
@@ -219,6 +230,7 @@ export function createApi(
       me: () => request<User>('GET', '/users/me'),
       rename: (username: string) => request<User>('PATCH', '/users/me', { username }),
       leaderboard: () => request<LeaderboardEntry[]>('GET', '/users/leaderboard'),
+      myRank: () => request<PersonalRankEntry>('GET', '/users/leaderboard/me'),
     },
     game: {
       create: (mode: 'solo' | 'room') => request<GameSession>('POST', '/game/sessions', { mode }),
@@ -231,7 +243,17 @@ export function createApi(
       lyric: (id: string) => request<PublicLyric>('GET', `/game/sessions/${id}/lyric`),
       guess: (sessionId: string, guess: string) =>
         request<GuessResult>('POST', '/game/guess', { sessionId, guess }),
-      history: () => request<GameSession[]>('GET', '/game/history'),
+      /**
+       * Keyset page of match history. Pass the previous page's `nextCursor` to
+       * continue; the cursor keeps paging stable while new matches finish.
+       */
+      history: (params?: { cursor?: string; limit?: number }) => {
+        const query = new URLSearchParams();
+        if (params?.cursor) query.set('cursor', params.cursor);
+        if (params?.limit) query.set('limit', String(params.limit));
+        const suffix = query.toString();
+        return request<MatchHistoryPage>('GET', `/game/history/page${suffix ? `?${suffix}` : ''}`);
+      },
     },
     daily: {
       today: () => request<DailyView>('GET', '/daily'),
@@ -249,7 +271,11 @@ export function createApi(
           ...(stakeAmount ? { stakeAmount } : {}),
           ...(opponentUsername ? { opponentUsername } : {}),
         }),
+      /** The host's live outgoing invitations (pending, or accepted with a match). */
+      outgoing: () => request<Challenge[]>('GET', '/challenges'),
       get: (code: string) => request<Challenge>('GET', `/challenges/${encodeURIComponent(code)}`),
+      cancel: (code: string) =>
+        request<Challenge>('POST', `/challenges/${encodeURIComponent(code)}/cancel`),
       accept: (code: string) =>
         request<{ gameSessionId: string; wagerId: string | null }>(
           'POST',

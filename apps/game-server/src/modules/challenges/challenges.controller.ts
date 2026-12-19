@@ -25,6 +25,12 @@ export class ChallengesController {
     return this.challengesService.rematch(dto.sessionId, userId);
   }
 
+  /** The host's live outgoing invitations, for resuming or cancelling them. */
+  @Get()
+  listOutgoing(@CurrentUserId() userId: string) {
+    return this.challengesService.listOutgoing(userId);
+  }
+
   @Get(':code')
   @Throttle({ default: { limit: 30, ttl: 60_000 } })
   getByCode(@Param('code') code: string) {

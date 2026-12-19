@@ -16,7 +16,7 @@ const api = {
     list: jest.fn(),
     markRead: jest.fn(async () => ({ id: 'n1', read: true })),
   },
-  users: { leaderboard: jest.fn() },
+  users: { leaderboard: jest.fn(), myRank: jest.fn() },
   daily: { leaderboard: jest.fn() },
   game: { history: jest.fn() },
 };
@@ -60,10 +60,26 @@ describe('leaderboard screen', () => {
       { id: 'other', username: 'rival', xp: 50, level: 'Gold' },
       { id: 'me', username: 'player', xp: 10, level: 'Silver' },
     ]);
+    api.users.myRank.mockResolvedValue({ rank: 2, id: 'me', username: 'player', xp: 10, level: 'Silver' });
 
     renderScreen(<Leaderboard />);
     await waitFor(() =>
       expect(screen.getByLabelText('Rank 2, player, 10 XP, you')).toBeTruthy(),
+    );
+    expect(screen.getByLabelText('Rank 1, rival, 50 XP')).toBeTruthy();
+    // A player already in the visible list is not repeated as a personal row.
+    expect(screen.getAllByLabelText('Rank 2, player, 10 XP, you')).toHaveLength(1);
+  }, 20_000);
+
+  it('shows a separate personal row when the player is outside the top list', async () => {
+    api.users.leaderboard.mockResolvedValue([
+      { id: 'other', username: 'rival', xp: 50, level: 'Gold' },
+    ]);
+    api.users.myRank.mockResolvedValue({ rank: 47, id: 'me', username: 'player', xp: 10, level: 'Silver' });
+
+    renderScreen(<Leaderboard />);
+    await waitFor(() =>
+      expect(screen.getByLabelText('Rank 47, player, 10 XP, you')).toBeTruthy(),
     );
     expect(screen.getByLabelText('Rank 1, rival, 50 XP')).toBeTruthy();
   }, 20_000);
@@ -71,16 +87,19 @@ describe('leaderboard screen', () => {
 
 describe('match history screen', () => {
   it('lists past matches and opens the results screen', async () => {
-    api.game.history.mockResolvedValue([
-      {
-        id: 's1',
-        mode: 'head_to_head',
-        status: 'finished',
-        playerIds: ['me', 'them'],
-        currentRound: 10,
-        scores: { me: 20, them: 5 },
-      },
-    ]);
+    api.game.history.mockResolvedValue({
+      items: [
+        {
+          id: 's1',
+          mode: 'head_to_head',
+          status: 'finished',
+          playerIds: ['me', 'them'],
+          currentRound: 10,
+          scores: { me: 20, them: 5 },
+        },
+      ],
+      nextCursor: null,
+    });
 
     renderScreen(<MatchHistory />);
     await waitFor(() =>

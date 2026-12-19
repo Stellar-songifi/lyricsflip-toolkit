@@ -54,7 +54,7 @@ body.
 | POST | `/auth/stellar/challenge` | SEP-10 challenge for `{ walletAddress }` |
 | POST | `/auth/stellar/verify` | Verify the signed challenge; returns `{ accessToken, user }` and links the wallet |
 | GET | `/users/me` · PATCH `/users/me` | Your profile with next-level XP · change username |
-| GET | `/users/leaderboard` · `/users/:id` | Top players by XP · a profile |
+| GET | `/users/leaderboard` · `/users/leaderboard/me` · `/users/:id` | Top players by XP · the signed-in player's own rank · a profile |
 | POST | `/game/sessions` | Start a `solo` or `room` session (head-to-head starts from `/challenges`) |
 | POST | `/game/sessions/:id/join` | Join a room |
 | GET | `/game/sessions/:id` · `/game/sessions/:id/lyric` | Session state · current card (answer hidden) |

@@ -15,6 +15,7 @@ export default function HeadToHead() {
   const [opponent, setOpponent] = useState('');
   const [code, setCode] = useState('');
   const [mine, setMine] = useState<Challenge | null>(null);
+  const [outgoing, setOutgoing] = useState<Challenge[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   // Host: wait for the opponent to accept, then go to the match.
@@ -29,6 +30,31 @@ export default function HeadToHead() {
     }, 1500);
     return () => clearInterval(timer);
   }, [mine, api, router]);
+
+  // Host: load live outgoing invitations so a pending one can be resumed after
+  // reopening the app, and an accepted one leads straight to the match.
+  useEffect(() => {
+    let active = true;
+    api.challenges
+      .outgoing()
+      .then((list) => {
+        if (active) setOutgoing(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [api]);
+
+  async function cancelInvite(code: string) {
+    setError(null);
+    try {
+      await api.challenges.cancel(code);
+      setOutgoing((list) => list.filter((item) => item.code !== code));
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
 
   async function create() {
     setError(null);
@@ -74,6 +100,45 @@ export default function HeadToHead() {
         onChangeText={setOpponent}
       />
       <Button label="Create challenge" onPress={create} />
+      {outgoing.length > 0 && (
+        <>
+          <Body muted>Your open invitations</Body>
+          {outgoing.map((invite) => (
+            <Body key={invite.code}>
+              {invite.code}
+              {invite.status === 'accepted' && invite.gameSessionId
+                ? ' · accepted'
+                : ` · expires ${new Date(invite.expiresAt).toLocaleTimeString()}`}
+            </Body>
+          ))}
+          {outgoing.map((invite) =>
+            invite.status === 'accepted' && invite.gameSessionId ? (
+              <Button
+                key={`resume-${invite.code}`}
+                label={`Go to match (${invite.code})`}
+                onPress={() => router.push(`/match/${invite.gameSessionId}`)}
+              />
+            ) : (
+              <Button
+                key={`resume-${invite.code}`}
+                label={`Resume ${invite.code}`}
+                variant="secondary"
+                onPress={() => setMine(invite)}
+              />
+            ),
+          )}
+          {outgoing
+            .filter((invite) => invite.status === 'pending')
+            .map((invite) => (
+              <Button
+                key={`cancel-${invite.code}`}
+                label={`Cancel ${invite.code}`}
+                variant="secondary"
+                onPress={() => void cancelInvite(invite.code)}
+              />
+            ))}
+        </>
+      )}
       <TextInput
         style={styles.input}
         placeholder="Have a code?"
