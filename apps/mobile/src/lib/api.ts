@@ -119,10 +119,17 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** Machine-readable code from the server body, when it sends one. */
+    readonly code?: string,
   ) {
     super(message);
     this.name = 'ApiError';
   }
+}
+
+/** The daily challenge rolled over to a new UTC day; the view must be refreshed. */
+export function isDayChangedError(err: unknown): err is ApiError {
+  return err instanceof ApiError && err.code === 'DAY_CHANGED';
 }
 
 /** A non-idempotent request was blocked because the device has no connectivity. */
@@ -175,7 +182,7 @@ export function createApi(
         const json = text ? JSON.parse(text) : null;
         if (!res.ok) {
           const message = Array.isArray(json?.message) ? json.message.join(', ') : json?.message;
-          throw new ApiError(res.status, message ?? `Request failed (${res.status})`);
+          throw new ApiError(res.status, message ?? `Request failed (${res.status})`, json?.code);
         }
         return json as T;
       } catch (err: unknown) {
@@ -235,10 +242,11 @@ export function createApi(
     },
     daily: {
       today: () => request<DailyView>('GET', '/daily'),
-      guess: (lyricId: string, guess: string) =>
+      guess: (lyricId: string, guess: string, date: string) =>
         request<{ outcome: GuessOutcome; points: number; title: string; artist: string }>('POST', '/daily/guess', {
           lyricId,
           guess,
+          date,
         }),
       /** Today's board until the weekly endpoint (#104) lands. */
       leaderboard: () => request<LeaderboardEntry[]>('GET', '/daily/leaderboard'),

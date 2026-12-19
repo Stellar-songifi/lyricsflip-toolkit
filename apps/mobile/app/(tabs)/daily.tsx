@@ -3,7 +3,7 @@ import { ScrollView, View } from 'react-native';
 import { Body, ErrorText, Screen, Title } from '../../src/components/ui';
 import { GuessForm } from '../../src/components/GuessForm';
 import { LyricCard } from '../../src/components/LyricCard';
-import type { DailyView } from '../../src/lib/api';
+import { isDayChangedError, type DailyView } from '../../src/lib/api';
 import { announceGuessResult } from '../../src/lib/a11y';
 import { hapticForOutcome } from '../../src/lib/haptics';
 import { useSession } from '../../src/lib/session';
@@ -29,13 +29,19 @@ export default function Daily() {
   const next = daily?.lyrics.find((l) => !l.attempt);
 
   async function onGuess(guess: string) {
-    if (!next) return;
+    if (!next || !daily) return;
     try {
-      const result = await api.daily.guess(next.id, guess);
+      const result = await api.daily.guess(next.id, guess, daily.date);
       hapticForOutcome(result.outcome);
       announceGuessResult(result.outcome, result.points);
       await Promise.all([load(), refreshUser()]);
     } catch (err) {
+      if (isDayChangedError(err)) {
+        // The day rolled over mid-guess: drop the stale view and load the new day.
+        setError(null);
+        await load();
+        return;
+      }
       setError((err as Error).message);
     }
   }
