@@ -7,6 +7,14 @@ import { WagerService } from '../wager/wager.service';
 /** Arbitrary key for the Postgres advisory lock that serialises sweeps. */
 export const RECONCILE_LOCK_KEY = 7_139_001;
 
+/** Per-sweep work counters reported to observers. */
+export interface SweepCounts {
+  attempted: number;
+  failed: number;
+  deferred: number;
+  completed: number;
+}
+
 /**
  * Periodically calls `WagerService.reconcile` on wagers that have sat in a
  * non-terminal state: accepted-but-unopened pots, stakes submitted without
@@ -70,6 +78,7 @@ export class WagerReconcilerService implements OnApplicationBootstrap, OnModuleD
     const runner = this.dataSource.createQueryRunner();
     const startedAt = process.hrtime.bigint();
     let outcome: 'success' | 'failed' | 'skipped' = 'failed';
+    let counts: SweepCounts = { attempted: 0, failed: 0, deferred: 0, completed: 0 };
     try {
       await runner.connect();
       const [{ locked }] = await runner.query('SELECT pg_try_advisory_lock($1) AS locked', [
@@ -80,7 +89,7 @@ export class WagerReconcilerService implements OnApplicationBootstrap, OnModuleD
         return;
       }
       try {
-        await this.reconcileDue();
+        counts = await this.reconcileDue();
         outcome = 'success';
       } finally {
         await runner.query('SELECT pg_advisory_unlock($1)', [RECONCILE_LOCK_KEY]);
@@ -96,14 +105,21 @@ export class WagerReconcilerService implements OnApplicationBootstrap, OnModuleD
       if (!runner.isReleased) await runner.release();
       const durationSeconds = Number(process.hrtime.bigint() - startedAt) / 1_000_000_000;
       try {
-        this.options.observability?.onReconcileSweep?.({ outcome, durationSeconds });
+        this.options.observability?.onReconcileSweep?.({
+          outcome,
+          durationSeconds,
+          attempted: counts.attempted,
+          failed: counts.failed,
+          deferred: counts.deferred,
+          completed: counts.completed,
+        });
       } catch (err) {
         this.logger.warn(`Reconcile metrics observer threw: ${(err as Error).message}`);
       }
     }
   }
 
-  private async reconcileDue(): Promise<void> {
+  private async reconcileDue(): Promise<SweepCounts> {
     const startedAt = Date.now();
     const minAgeMs =
       (this.options.reconcile?.minAgeSeconds ?? DEFAULTS.reconcileMinAgeSeconds) * 1000;
@@ -119,21 +135,27 @@ export class WagerReconcilerService implements OnApplicationBootstrap, OnModuleD
     this.backlog = due.length;
     this.logger.log(`Wager reconcile sweep: ${due.length} due wager(s), concurrency ${concurrency}`);
 
+    const counts: SweepCounts = { attempted: 0, failed: 0, deferred: 0, completed: 0 };
     let next = 0;
-    let processed = 0;
     const worker = async (): Promise<void> => {
       while (next < due.length) {
         // Stop picking new wagers once the budget is spent; in-flight ones finish.
-        if (Date.now() >= deadline) return;
+        if (Date.now() >= deadline) {
+          counts.deferred += due.length - next;
+          next = due.length;
+          return;
+        }
         const wager = due[next++];
-        processed++;
+        counts.attempted++;
         try {
           const after = await this.wagers.reconcile(wager.id);
+          counts.completed++;
           if (after.status !== wager.status) {
             this.logger.log(`Wager ${wager.id}: ${wager.status} → ${after.status}`);
           }
           this.reportExhaustion(after);
         } catch (err) {
+          counts.failed++;
           this.logger.warn(`Reconcile of wager ${wager.id} threw: ${(err as Error).message}`);
         }
       }
@@ -143,27 +165,53 @@ export class WagerReconcilerService implements OnApplicationBootstrap, OnModuleD
 
     this.lastSweepDurationMs = Date.now() - startedAt;
     this.logger.log(
-      `Wager reconcile sweep finished: ${processed}/${due.length} processed in ` +
+      `Wager reconcile sweep finished: ${counts.attempted}/${due.length} attempted, ` +
+        `${counts.completed} completed, ${counts.failed} failed, ${counts.deferred} deferred in ` +
         `${this.lastSweepDurationMs}ms (budget ${budgetMs}ms)`,
     );
+    if (counts.deferred > 0) {
+      try {
+        this.options.observability?.onReconcileDeferred?.({
+          deferred: counts.deferred,
+          backlog: due.length,
+        });
+      } catch (err) {
+        this.logger.warn(`Reconcile deferred observer threw: ${(err as Error).message}`);
+      }
+    }
+    return counts;
   }
 
   /** Reports a wager that this sweep moved to `failed` by running out of attempts. */
   private reportExhaustion(wager: Wager): void {
     if (wager.status !== WagerStatus.FAILED) return;
-    const exhausted = /^Settlement did not land after (\d+) attempts$/.exec(wager.failureReason ?? '');
-    if (!exhausted) return;
-    const attempts = Number(exhausted[1]);
-    const failureReason = wager.failureReason as string;
+    // Prefer the structured category/attempt count; fall back to the legacy
+    // sentence only for rows written before the structured fields existed.
+    const category = wager.failureCategory ?? null;
+    let attempts = wager.attemptCount ?? null;
+    if (category !== 'attempts_exhausted') {
+      if (category !== null) return;
+      const legacy = /^Settlement did not land after (\d+) attempts$/.exec(wager.failureReason ?? '');
+      if (!legacy) return;
+      attempts = Number(legacy[1]);
+    }
+    if (attempts === null || !Number.isFinite(attempts)) return;
+    const failureReason = wager.failureReason ?? '';
     this.logger.error({
       message: 'Wager exhausted reconciliation attempts',
       event: 'reconciliation.exhausted',
       wagerId: wager.id,
       attempts,
+      failureCategory: 'attempts_exhausted',
       failureReason,
     });
     try {
-      this.options.observability?.onReconcileExhausted?.({ wagerId: wager.id, attempts, failureReason });
+      this.options.observability?.onReconcileExhausted?.({
+        wagerId: wager.id,
+        attempts,
+        failureCategory: 'attempts_exhausted',
+        failureReason,
+      });
     } catch (err) {
       this.logger.warn(`Reconcile exhaustion observer threw: ${(err as Error).message}`);
     }

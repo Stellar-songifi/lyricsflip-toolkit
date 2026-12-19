@@ -37,6 +37,22 @@ export enum SettlementKind {
   REFUND = 'refund',
 }
 
+/**
+ * Machine-readable reason a wager failed. Recorded alongside the free-text
+ * `failureReason` so observers (metrics, alerts) never have to parse prose.
+ *
+ * - `retries_exhausted`: the reconciler gave up after `reconcileAttempts`.
+ * - `settlement_error`: a settlement attempt failed but retries remain.
+ * - `stake_error`: a stake confirmation failed.
+ * - `unknown`: legacy rows written before this column existed.
+ */
+export enum WagerFailureCategory {
+  RETRIES_EXHAUSTED = 'retries_exhausted',
+  SETTLEMENT_ERROR = 'settlement_error',
+  STAKE_ERROR = 'stake_error',
+  UNKNOWN = 'unknown',
+}
+
 export const TERMINAL_STATUSES: readonly WagerStatus[] = [
   WagerStatus.WON,
   WagerStatus.REFUNDED,
@@ -131,6 +147,21 @@ export class Wager {
 
   @Column({ type: 'text', nullable: true })
   failureReason: string | null;
+
+  /**
+   * Machine-readable failure cause. `null` while the wager has not failed.
+   * Legacy rows migrated from before this column are backfilled to `unknown`
+   * when `failureReason` is set, so exhaustion detection never depends on the
+   * wording of `failureReason`.
+   */
+  @Index('IDX_pvp_wagers_failureCategory')
+  @Column({
+    type: 'enum',
+    enum: WagerFailureCategory,
+    enumName: 'pvp_wager_failure_category',
+    nullable: true,
+  })
+  failureCategory: WagerFailureCategory | null;
 
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
