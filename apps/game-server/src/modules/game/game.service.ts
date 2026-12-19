@@ -435,47 +435,19 @@ export class GameService {
       if (!session) return null;
       if (session.status !== GameSessionStatus.ACTIVE) return null;
       if (!session.roundStartedAt || this.now() < deadlineOf(session)) return null;
-      if (!session.roundStartedAt) return null;
-      if (this.now() < deadlineOf(session)) return null;
-
-      const nextLyric = await this.advanceRound(manager, session);
-      return { session, nextLyric };
-      const deadlineMs =
-        new Date(session.roundStartedAt).getTime() + session.roundSeconds * 1000;
-      if (this.now() < deadlineMs) return null;
 
       // Award 0 to any player who hasn't answered yet this round. We track
       // "answered" by checking whether scores changed in this round; since we
       // can't distinguish that from earlier rounds on a plain score field, we
       // close the round for everyone — the round advancement is the closure.
-      let justFinished = false;
-      let nextLyric: Lyric | null = null;
-
-      if (session.currentRound < session.totalRounds) {
-        nextLyric = await this.nextUnseenLyric(session.seenLyricIds);
-      }
-      if (nextLyric) {
-        this.advanceRound(session, nextLyric);
-        await manager.save(GameSession, session);
-      } else {
-        await this.finishSession(manager, session);
-        justFinished = true;
-      }
-
-      return { session, ...(await this.advanceRound(manager, session)) };
+      const advance = await this.advanceRound(manager, session);
+      return { session, ...advance };
     });
 
     if (!locked) return false;
 
-    const { session, nextLyric } = locked;
-
-    if (nextLyric) {
-      this.eventEmitter.emit('round.advanced', { sessionId, lyric: nextLyric });
-    } else {
-      this.emitFinished(session);
-    }
-
     const { session, justFinished, nextLyric } = locked;
+
     if (justFinished) this.emitFinished(session);
     if (nextLyric) this.eventEmitter.emit('round.advanced', { sessionId, lyric: nextLyric });
     return true;
