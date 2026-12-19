@@ -43,7 +43,7 @@ export interface GameSession {
 
 export interface Challenge {
   code: string;
-  status: 'pending' | 'accepted' | 'expired';
+  status: 'pending' | 'accepted' | 'expired' | 'cancelled';
   hostUserId: string;
   stakeAmount: string | null;
   gameSessionId: string | null;
@@ -249,7 +249,11 @@ export function createApi(
           ...(stakeAmount ? { stakeAmount } : {}),
           ...(opponentUsername ? { opponentUsername } : {}),
         }),
+      /** The host's live outgoing invitations (pending, or accepted with a match). */
+      outgoing: () => request<Challenge[]>('GET', '/challenges'),
       get: (code: string) => request<Challenge>('GET', `/challenges/${encodeURIComponent(code)}`),
+      cancel: (code: string) =>
+        request<Challenge>('POST', `/challenges/${encodeURIComponent(code)}/cancel`),
       accept: (code: string) =>
         request<{ gameSessionId: string; wagerId: string | null }>(
           'POST',
