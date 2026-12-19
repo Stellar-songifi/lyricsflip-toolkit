@@ -62,31 +62,19 @@ export class LyricsService implements OnModuleInit {
     return lyric;
   }
 
-  /** Picks one random lyric matching the filters, optionally excluding recently-seen ids. */
-  async getRandom(excludeIds: string[] = [], filters: LyricFilters = {}): Promise<Lyric> {
-    const qb = this.lyricsRepository.createQueryBuilder('lyric').orderBy('RANDOM()').limit(1);
-    applyFilters(qb, filters);
-    if (excludeIds.length > 0) {
-      qb.andWhere('lyric.id NOT IN (:...excludeIds)', { excludeIds });
-    }
-    const lyric = await qb.getOne();
-    if (!lyric) {
-      const described = describeFilters(filters);
-      throw new NotFoundException(
-        described ? `No lyrics available for ${described}` : 'No lyrics available',
-      );
   /**
-   * Picks one random lyric, optionally excluding recently-seen ids.
+   * Picks one random lyric matching the filters, optionally excluding recently-seen ids.
    *
    * Counts the candidates, then walks the primary-key index to a random offset
    * and fetches only that row, so Postgres never sorts the table (issue #95).
    * Benchmark: `docs/random-lyric-benchmark.md`.
    */
-  async getRandom(excludeIds: string[] = []): Promise<Lyric> {
+  async getRandom(excludeIds: string[] = [], filters: LyricFilters = {}): Promise<Lyric> {
     const candidates = () => {
       const qb = this.lyricsRepository.createQueryBuilder('lyric');
+      applyFilters(qb, filters);
       if (excludeIds.length > 0) {
-        qb.where('lyric.id NOT IN (:...excludeIds)', { excludeIds });
+        qb.andWhere('lyric.id NOT IN (:...excludeIds)', { excludeIds });
       }
       return qb;
     };
@@ -108,7 +96,10 @@ export class LyricsService implements OnModuleInit {
         return lyric;
       }
     }
-    throw new NotFoundException('No lyrics available');
+    const described = describeFilters(filters);
+    throw new NotFoundException(
+      described ? `No lyrics available for ${described}` : 'No lyrics available',
+    );
   }
 
   /** The admin catalog listing: newest first, optionally searched and filtered. */
