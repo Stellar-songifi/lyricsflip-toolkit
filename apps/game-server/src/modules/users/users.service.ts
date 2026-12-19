@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, In, MoreThan, Repository } from 'typeorm';
 import { LEVEL_THRESHOLDS, PlayerLevel, User } from './entities/user.entity';
 import { isUniqueViolation } from '../../common/db-errors';
+import { GuessOutcome } from '../game/scoring';
 
 export const LEADERBOARD_DEFAULT_LIMIT = 20;
 export const LEADERBOARD_MAX_LIMIT = 100;
@@ -137,15 +138,18 @@ export class UsersService {
     );
   }
 
-  /** Awards XP/score for a guess and recomputes the player's level. */
   /**
    * Awards XP/score for a guess and recomputes the player's level.
    *
    * The counters are incremented in the database, never read-then-saved, so
    * overlapping calls all land (issue #98). The UPDATE locks the row until
    * commit, so the level is derived from a total no other call can change.
+   *
+   * `outcome` separates exact from partial guesses (issue #319): a correct
+   * guess bumps `correctGuesses`, a partial one bumps `partialGuesses`, and a
+   * miss bumps neither. Point values are unaffected.
    */
-  async awardXp(userId: string, xpGained: number, wasCorrect: boolean): Promise<User> {
+  async awardXp(userId: string, xpGained: number, outcome: GuessOutcome): Promise<User> {
     return this.usersRepository.manager.transaction(async (manager) => {
       await manager
         .createQueryBuilder()
@@ -154,9 +158,14 @@ export class UsersService {
           xp: () => '"xp" + :xpGained',
           score: () => '"score" + :xpGained',
           correctGuesses: () => '"correctGuesses" + :correct',
+          partialGuesses: () => '"partialGuesses" + :partial',
         })
         .where('id = :userId', { userId })
-        .setParameters({ xpGained, correct: wasCorrect ? 1 : 0 })
+        .setParameters({
+          xpGained,
+          correct: outcome === GuessOutcome.CORRECT ? 1 : 0,
+          partial: outcome === GuessOutcome.PARTIAL ? 1 : 0,
+        })
         .execute();
 
       const user = await manager.findOne(User, { where: { id: userId } });

@@ -634,7 +634,7 @@ export class GameService {
 
     const { session, outcome, points, nextLyric, waitingForOpponent } = locked;
 
-    await this.usersService.awardXp(userId, points, outcome !== GuessOutcome.MISS);
+    await this.usersService.awardXp(userId, points, outcome);
       return { session, outcome, points, waitingForOpponent: !roundOver, ...advance };
     });
 

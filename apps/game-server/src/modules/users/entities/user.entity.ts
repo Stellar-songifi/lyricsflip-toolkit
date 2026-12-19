@@ -47,6 +47,14 @@ export class User {
   @Column({ default: 0 })
   correctGuesses: number;
 
+  /**
+   * Near-miss guesses, counted separately from `correctGuesses` (issue #319).
+   * Rows written before this column existed keep their mixed total in
+   * `correctGuesses`; see docs/issues/319-partial-guess-counters.md.
+   */
+  @Column({ default: 0 })
+  partialGuesses: number;
+
   @Column({ default: 0 })
   gamesPlayed: number;
 
