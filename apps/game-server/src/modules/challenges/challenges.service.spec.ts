@@ -440,11 +440,30 @@ describe('ChallengesService.accept is atomic (issue #34)', () => {
       throw new Error('rpc down');
     });
 
-    await expect(service.accept('ABCDEF', 'joiner')).rejects.toThrow('rpc down');
+    await expect(service.accept('ABCDEF', 'joiner')).resolves.toEqual({
+      gameSessionId: 's1',
+      wagerId: 'w1',
+      pending: true,
+    });
     expect(db.challenge).toMatchObject({
       status: ChallengeStatus.ACCEPTED,
       gameSessionId: 's1',
       wagerId: 'w1',
     });
+  });
+
+  it('resumes the committed match on retry without creating a second session or wager', async () => {
+    const { service, db, gameService, wagerService } = acceptSetup();
+    wagerService.accept.mockRejectedValueOnce(new Error('rpc down'));
+
+    const first = await service.accept('ABCDEF', 'joiner');
+    expect(first).toEqual({ gameSessionId: 's1', wagerId: 'w1', pending: true });
+
+    const retry = await service.accept('ABCDEF', 'joiner');
+    expect(retry).toEqual({ gameSessionId: 's1', wagerId: 'w1' });
+    expect(gameService.createSession).toHaveBeenCalledTimes(1);
+    expect(wagerService.create).toHaveBeenCalledTimes(1);
+    expect(db.sessions).toEqual(['s1']);
+    expect(db.challenge).toMatchObject({ gameSessionId: 's1', wagerId: 'w1' });
   });
 });

@@ -65,6 +65,11 @@ export interface ChallengeSummary {
 export interface AcceptChallengeResult {
   gameSessionId: string;
   wagerId: string | null;
+  /**
+   * True when the session and wager are committed but opening the pot failed
+   * after the commit. The joiner can retry the same code to resume.
+   */
+  pending?: boolean;
 }
 
 @Injectable()
@@ -182,9 +187,6 @@ export class ChallengesService {
     if (challenge.status === ChallengeStatus.EXPIRED) {
       throw new BadRequestException('This challenge has expired');
     }
-    if (challenge.status === ChallengeStatus.ACCEPTED) {
-      throw new BadRequestException('This challenge has already been accepted');
-    }
     if (challenge.status === ChallengeStatus.CANCELLED) {
       throw new BadRequestException('This challenge has been cancelled');
     }
@@ -193,6 +195,15 @@ export class ChallengesService {
     }
     if (challenge.invitedUserId && challenge.invitedUserId !== joinerUserId) {
       throw new BadRequestException('This challenge was sent to someone else');
+    }
+    if (challenge.status === ChallengeStatus.ACCEPTED) {
+      // The session and wager are already committed. If the pot was never
+      // opened (the accept call failed after the commit), the same joiner can
+      // resume here instead of being told the challenge is gone.
+      if (!challenge.gameSessionId) {
+        throw new BadRequestException('This challenge has already been accepted');
+      }
+      return this.resumeAccepted(challenge, joinerUserId);
     }
     if (challenge.stakeAmount && !(await this.walletLinks.getAddress(joinerUserId))) {
       throw new BadRequestException('Link a wallet before accepting a staked challenge');
@@ -248,7 +259,8 @@ export class ChallengesService {
 
     // Opening the pot talks to the chain, so it runs only after the commit. If
     // it fails the wager is left in a state the reconciler retries, and the
-    // error goes back to the joiner; the host still sees the session id.
+    // committed ids go back to the joiner with `pending: true` so a retry of
+    // the same code resumes the match instead of starting a second one.
     if (wagerId) {
       try {
         await this.wagerService.accept(wagerId, joinerUserId);
@@ -258,10 +270,34 @@ export class ChallengesService {
             (err as Error).message
           }`,
         );
-        throw err;
+        return { gameSessionId, wagerId, pending: true };
       }
     }
 
+    return { gameSessionId, wagerId };
+  }
+
+  /**
+   * A retry of `accept` on a challenge whose session and wager already
+   * committed. Re-opens the pot if it never opened, and returns the same ids
+   * so the joiner lands in the match that already exists.
+   */
+  private async resumeAccepted(
+    challenge: Challenge,
+    joinerUserId: string,
+  ): Promise<AcceptChallengeResult> {
+    const gameSessionId = challenge.gameSessionId as string;
+    const wagerId = challenge.wagerId;
+    if (!wagerId) return { gameSessionId, wagerId: null };
+
+    try {
+      await this.wagerService.accept(wagerId, joinerUserId);
+    } catch (err) {
+      this.logger.error(
+        `Challenge ${challenge.code}: resuming wager ${wagerId} failed: ${(err as Error).message}`,
+      );
+      return { gameSessionId, wagerId, pending: true };
+    }
     return { gameSessionId, wagerId };
   }
 
