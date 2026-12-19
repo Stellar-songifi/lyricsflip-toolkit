@@ -358,7 +358,7 @@ export class GameService {
   /** Cancels a session that hasn't started. A played session is left alone. */
   async cancel(sessionId: string): Promise<void> {
     await this.sessionsRepository.update(
-      { id: sessionId, status: GameSessionStatus.CANCELLED },
+      { id: sessionId, status: GameSessionStatus.WAITING },
       { status: GameSessionStatus.CANCELLED },
     );
   }
