@@ -82,6 +82,9 @@ export class PushService {
     const deadTokens: string[] = [];
     const processed = new Set<string>();
     for (const r of results) {
+      // A receipt that came back as an error (timeout, HTTP failure, ...) is left
+      // pending so the next sweep retries it.
+      if (r.status === 'error') continue;
       processed.add(r.id);
       if (r.details?.error === 'DeviceNotRegistered') {
         const row = pending.find((p) => p.receiptId === r.id);
@@ -89,6 +92,6 @@ export class PushService {
       }
     }
     if (deadTokens.length) await this.tokens.delete({ token: In(deadTokens) });
-    await this.receipts.delete({ receiptId: In([...processed]) });
+    if (processed.size) await this.receipts.delete({ receiptId: In([...processed]) });
   }
 }
