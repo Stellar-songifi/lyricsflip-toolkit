@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Body, Button, ErrorText, Screen, Title } from '../../src/components/ui';
 import { useNetworkStatus } from '../../src/hooks/useNetworkStatus';
-import type { LeaderboardEntry } from '../../src/lib/api';
+import type { LeaderboardEntry, PersonalRankEntry } from '../../src/lib/api';
 import { useSession } from '../../src/lib/session';
 import { colors, spacing } from '../../src/lib/theme';
 
@@ -12,6 +12,7 @@ export default function Leaderboard() {
   const wasOnline = useRef(online);
   const [period, setPeriod] = useState<'all' | 'today'>('all');
   const [entries, setEntries] = useState<LeaderboardEntry[]>([]);
+  const [myRank, setMyRank] = useState<PersonalRankEntry | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -20,10 +21,13 @@ export default function Leaderboard() {
       // GET /daily/leaderboard is today's board; swap in the weekly endpoint
       // from #104 when it ships.
       setEntries(period === 'all' ? await api.users.leaderboard() : await api.daily.leaderboard());
+      // The personal row only exists for the all-time board, which is the one
+      // ranked by XP; today's board has no personal placement endpoint.
+      setMyRank(period === 'all' && user ? await api.users.myRank() : null);
     } catch (err) {
       setError((err as Error).message);
     }
-  }, [api, period]);
+  }, [api, period, user]);
 
   useEffect(() => {
     void load();
@@ -62,6 +66,19 @@ export default function Leaderboard() {
             </View>
           );
         })}
+        {myRank && !entries.some((entry) => entry.id === myRank.id || entry.userId === myRank.id) ? (
+          <View
+            style={[styles.row, styles.mine]}
+            accessibilityLabel={`Rank ${myRank.rank}, ${myRank.username}, ${myRank.xp ?? 0} XP, you`}
+          >
+            <Text style={styles.rank}>#{myRank.rank}</Text>
+            <View style={styles.rowBody}>
+              <Text style={styles.name}>{myRank.username} (you)</Text>
+              <Body muted>{myRank.level ?? 'XP'}</Body>
+            </View>
+            <Text style={styles.score}>{myRank.xp ?? 0}</Text>
+          </View>
+        ) : null}
         <ErrorText>{error}</ErrorText>
       </ScrollView>
     </Screen>

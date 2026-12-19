@@ -115,6 +115,11 @@ export interface LeaderboardEntry {
   points?: number;
 }
 
+/** The signed-in player's own placement, from GET /users/leaderboard/me. */
+export interface PersonalRankEntry extends LeaderboardEntry {
+  rank: number;
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -219,6 +224,7 @@ export function createApi(
       me: () => request<User>('GET', '/users/me'),
       rename: (username: string) => request<User>('PATCH', '/users/me', { username }),
       leaderboard: () => request<LeaderboardEntry[]>('GET', '/users/leaderboard'),
+      myRank: () => request<PersonalRankEntry>('GET', '/users/leaderboard/me'),
     },
     game: {
       create: (mode: 'solo' | 'room') => request<GameSession>('POST', '/game/sessions', { mode }),

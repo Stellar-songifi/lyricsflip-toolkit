@@ -1,6 +1,6 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, In, Repository } from 'typeorm';
+import { EntityManager, In, MoreThan, Repository } from 'typeorm';
 import { LEVEL_THRESHOLDS, PlayerLevel, User } from './entities/user.entity';
 import { isUniqueViolation } from '../../common/db-errors';
 
@@ -80,14 +80,33 @@ export class UsersService {
     ];
   }
 
+  /**
+   * Top players by XP.
+   *
+   * Tie policy: players with equal XP share a rank (standard competition
+   * ranking, 1, 2, 2, 4). Ranks are computed from the number of players with
+   * strictly more XP, so the same XP always yields the same rank. Within a tie
+   * the list is ordered by username ascending, then id, so paging is stable.
+   */
   async getLeaderboard(limit = LEADERBOARD_DEFAULT_LIMIT): Promise<User[]> {
     const safeLimit = Number.isFinite(limit)
       ? Math.min(Math.max(Math.trunc(limit), 1), LEADERBOARD_MAX_LIMIT)
       : LEADERBOARD_DEFAULT_LIMIT;
     return this.usersRepository.find({
-      order: { xp: 'DESC' },
+      order: { xp: 'DESC', username: 'ASC', id: 'ASC' },
       take: safeLimit,
     });
+  }
+
+  /**
+   * The signed-in player's own placement, using the same tie policy as
+   * {@link getLeaderboard}: rank = 1 + count of players with strictly more XP,
+   * so equal XP always produces equal ranks.
+   */
+  async getPersonalRank(userId: string): Promise<{ rank: number; user: User }> {
+    const user = await this.findById(userId);
+    const higher = await this.usersRepository.count({ where: { xp: MoreThan(user.xp) } });
+    return { rank: higher + 1, user };
   }
 
   /** Returns the top `limit` players ranked by XP earned in the current UTC week (Mon 00:00 → Sun 23:59). */
