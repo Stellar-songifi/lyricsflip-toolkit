@@ -549,10 +549,11 @@ export class GameService {
       } else if (outcome === GuessOutcome.MISS) {
         session.currentStreak[userId] = 0;
       }
-      session.scores[userId] = (session.scores[userId] ?? 0) + points;
-
-      session.scores[userId] = (session.scores[userId] ?? 0) + points;
-      answersThisRound[userId] = { outcome, points };
+      // Credit the guess exactly once: the delta is applied to the previous
+      // score a single time and the same delta is recorded for the round.
+      const finalPoints = points;
+      session.scores[userId] = (session.scores[userId] ?? 0) + finalPoints;
+      answersThisRound[userId] = { outcome, points: finalPoints };
       roundAnswers[roundKey] = answersThisRound;
       session.roundAnswers = roundAnswers;
 
