@@ -91,21 +91,34 @@ export class UsersService {
     });
   }
 
-  /** Returns the top `limit` players ranked by XP earned in the current UTC week (Mon 00:00 → Sun 23:59). */
-  async getWeeklyLeaderboard(limit = 20): Promise<{ userId: string; displayName: string | null; xpThisWeek: number }[]> {
-    const now = new Date();
-    const dayOfWeek = now.getUTCDay(); // 0 = Sun
-    const daysFromMonday = (dayOfWeek + 6) % 7;
-    const weekStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - daysFromMonday));
+  /**
+   * Returns the top `limit` players ranked by XP earned in the current UTC week
+   * (Mon 00:00 → Sun 23:59). The window is half-open — `[weekStart, weekEnd)` —
+   * so a Sunday award and the following Monday's award can never land in the
+   * same week. Ties are broken by username then id so the order is stable and
+   * the projected name matches the player's profile.
+   */
+  async getWeeklyLeaderboard(
+    limit = 20,
+  ): Promise<{ userId: string; username: string; xpThisWeek: number }[]> {
+    const { weekStart, weekEnd } = utcWeekBounds(new Date());
 
     return this.usersRepository
       .createQueryBuilder('u')
       .select('u.id', 'userId')
-      .addSelect('u.displayName', 'displayName')
+      .addSelect('u.username', 'username')
       .addSelect('COALESCE(SUM(xe.xp), 0)::int', 'xpThisWeek')
-      .leftJoin('xp_event', 'xe', 'xe.userId = u.id AND xe.createdAt >= :weekStart', { weekStart })
+      .leftJoin(
+        'xp_event',
+        'xe',
+        'xe.userId = u.id AND xe.createdAt >= :weekStart AND xe.createdAt < :weekEnd',
+        { weekStart, weekEnd },
+      )
       .groupBy('u.id')
+      .addGroupBy('u.username')
       .orderBy('"xpThisWeek"', 'DESC')
+      .addOrderBy('u.username', 'ASC')
+      .addOrderBy('u.id', 'ASC')
       .limit(limit)
       .getRawMany();
   }
@@ -177,6 +190,22 @@ export class UsersService {
     await this.usersRepository.update({ id: userId }, { walletVerifiedAt });
     return walletVerifiedAt;
   }
+}
+
+/**
+ * Half-open UTC week bounds for the week containing `now`: Monday 00:00:00.000
+ * (inclusive) through the next Monday 00:00:00.000 (exclusive). Sunday 23:59
+ * belongs to the week that started the preceding Monday, and the next Monday
+ * 00:00 starts a fresh week.
+ */
+export function utcWeekBounds(now: Date): { weekStart: Date; weekEnd: Date } {
+  const dayOfWeek = now.getUTCDay(); // 0 = Sun
+  const daysFromMonday = (dayOfWeek + 6) % 7;
+  const weekStart = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - daysFromMonday),
+  );
+  const weekEnd = new Date(weekStart.getTime() + 7 * 24 * 60 * 60 * 1000);
+  return { weekStart, weekEnd };
 }
 
 export function levelForXp(xp: number): PlayerLevel {
