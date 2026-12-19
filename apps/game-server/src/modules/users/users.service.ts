@@ -126,9 +126,14 @@ export class UsersService {
    * overlapping calls all land (issue #98). The UPDATE locks the row until
    * commit, so the level is derived from a total no other call can change.
    */
-  async awardXp(userId: string, xpGained: number, wasCorrect: boolean): Promise<User> {
-    return this.usersRepository.manager.transaction(async (manager) => {
-      await manager
+  async awardXp(
+    userId: string,
+    xpGained: number,
+    wasCorrect: boolean,
+    manager?: EntityManager,
+  ): Promise<User> {
+    const run = async (m: EntityManager): Promise<User> => {
+      await m
         .createQueryBuilder()
         .update(User)
         .set({
@@ -140,17 +145,21 @@ export class UsersService {
         .setParameters({ xpGained, correct: wasCorrect ? 1 : 0 })
         .execute();
 
-      const user = await manager.findOne(User, { where: { id: userId } });
+      const user = await m.findOne(User, { where: { id: userId } });
       if (!user) {
         throw new NotFoundException(`User ${userId} not found`);
       }
       const level = levelForXp(user.xp);
       if (user.level !== level) {
-        await manager.update(User, { id: userId }, { level });
+        await m.update(User, { id: userId }, { level });
         user.level = level;
       }
       return user;
-    });
+    };
+
+    // When a caller supplies its own transaction manager, join it so the XP
+    // write commits or rolls back with the caller's work (issue #295).
+    return manager ? run(manager) : this.usersRepository.manager.transaction(run);
   }
 
   /** Counts one finished session for each player (issue #97). */
