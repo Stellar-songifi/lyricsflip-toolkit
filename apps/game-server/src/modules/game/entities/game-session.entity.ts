@@ -80,6 +80,14 @@ export class GameSession {
   scores: Record<string, number>;
 
   /**
+   * Per-player XP actually credited this session, keyed by userId. Kept apart
+   * from `scores` so the solo XP cap is measured against prior awards rather
+   * than the already-mutated game score (issue #290).
+   */
+  @Column({ type: 'jsonb', default: () => "'{}'" })
+  xpAwarded: Record<string, number>;
+
+  /**
    * Per-player consecutive-correct-answer count, keyed by userId. Reset to 0
    * on a miss. Persisted so a restart mid-session keeps the streak that feeds
    * `STREAK_BONUS` (issue #2).

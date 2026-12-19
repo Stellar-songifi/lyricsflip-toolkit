@@ -233,13 +233,13 @@ export class GameService {
       currentRound: 1,
       totalRounds,
       roundSeconds,
-      roundStartedAt: shownAt,
+      // A room's first deadline starts when the host starts the game.
+      roundStartedAt: isRoom ? null : shownAt,
       currentLyricShownAt: shownAt,
       genre: options.genre ?? null,
       decade: options.decade ?? null,
-      // A room's first deadline starts when the host starts the game.
-      roundStartedAt: isRoom ? null : new Date(this.now()),
       scores: { [hostUserId]: 0 },
+      xpAwarded: { [hostUserId]: 0 },
       currentStreak: {},
       seenLyricIds: [lyric.id],
       roundAnswers: {},
@@ -286,6 +286,7 @@ export class GameService {
 
       session.playerIds = [...session.playerIds, userId];
       session.scores[userId] = 0;
+      session.xpAwarded = { ...(session.xpAwarded ?? {}), [userId]: 0 };
       session.currentStreak[userId] = 0;
       return manager.save(GameSession, session);
     });
@@ -304,8 +305,10 @@ export class GameService {
       if (session.status !== GameSessionStatus.WAITING) {
         throw new BadRequestException('This room is not waiting to start');
       }
+      const shownAt = new Date(this.now());
       session.status = GameSessionStatus.ACTIVE;
-      session.roundStartedAt = new Date(this.now());
+      session.roundStartedAt = shownAt;
+      session.currentLyricShownAt = shownAt;
       return manager.save(GameSession, session);
     });
   }
@@ -355,7 +358,7 @@ export class GameService {
   /** Cancels a session that hasn't started. A played session is left alone. */
   async cancel(sessionId: string): Promise<void> {
     await this.sessionsRepository.update(
-      { id: sessionId, status: GameSessionStatus.CANCELLED },
+      { id: sessionId, status: GameSessionStatus.WAITING },
       { status: GameSessionStatus.CANCELLED },
     );
   }
@@ -536,12 +539,10 @@ export class GameService {
                 windowMs: session.roundSeconds * 1000,
               }
             : undefined;
+        // A guess can name either the title or the artist; `scoreLyricGuess`
+        // scores both, honours aliases and featured-artist credits, and only
+        // adds the speed bonus where the mode enables it.
         ({ outcome, points } = scoreLyricGuess(guessText, lyric, streak, timing));
-        // A guess can name either the title or the artist — score against both
-        // and keep whichever classifies better.
-        const byTitle = scoreGuess(guessText, lyric.title, lyric.difficulty, streak);
-        const byArtist = scoreGuess(guessText, lyric.artist, lyric.difficulty, streak);
-        ({ outcome, points } = byArtist.points > byTitle.points ? byArtist : byTitle);
       }
 
       if (outcome === GuessOutcome.CORRECT) {
@@ -567,11 +568,13 @@ export class GameService {
       const alreadyAwarded = session.scores[userId] ?? 0;
       const isSolo = session.mode === GameMode.SOLO;
       const cap = this.configService.get('soloXpCap', { infer: true });
-      const remaining = isSolo ? Math.max(0, cap - alreadyAwarded) : finalPoints;
+      const xpAwardedSoFar = session.xpAwarded?.[userId] ?? 0;
+      const remaining = isSolo ? Math.max(0, cap - xpAwardedSoFar) : finalPoints;
       const xpAward = isSolo ? Math.min(finalPoints, remaining) : finalPoints;
       const capHit = isSolo && xpAward < finalPoints;
 
       session.scores[userId] = alreadyAwarded + finalPoints;
+      session.xpAwarded = { ...(session.xpAwarded ?? {}), [userId]: xpAwardedSoFar + xpAward };
 
       // Record this player's answer for the current round.
       answersThisRound[userId] = { outcome, points };
@@ -728,6 +731,7 @@ export class GameService {
         roundStartedAt: null,
         currentLyricShownAt: null,
         scores: session.scores,
+        xpAwarded: session.xpAwarded,
         currentStreak: session.currentStreak,
         roundAnswers: session.roundAnswers,
       };
@@ -842,6 +846,7 @@ export class GameService {
       {
         ...finished,
         scores: session.scores,
+        xpAwarded: session.xpAwarded,
         currentStreak: session.currentStreak,
         roundAnswers: session.roundAnswers,
       },
