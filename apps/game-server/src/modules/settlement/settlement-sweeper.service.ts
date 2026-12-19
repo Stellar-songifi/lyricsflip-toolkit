@@ -40,6 +40,12 @@ interface AbandonedRow {
   cursorUpdatedAt: string;
 }
 
+/** A waiting session whose wager is fully staked but never activated. */
+interface StrandedRow {
+  id: string;
+  cursorUpdatedAt: string;
+}
+
 /**
  * Periodically searches for finished head-to-head sessions whose wagers remain
  * in the `staked` state (e.g. because the process crashed between finishing the
@@ -61,10 +67,13 @@ export class SettlementSweeperService implements OnApplicationBootstrap, OnModul
   private totalPendingCount = 0;
   private totalConfirmedCount = 0;
   private totalCancelledCount = 0;
+  private totalActivatedCount = 0;
   /** Where the previous pass stopped, so the next one resumes after it. */
   private cursor: SweepCursor | null = null;
   /** Cursor for the abandoned-session scan, kept separately from the wager scan. */
   private abandonedCursor: SweepCursor | null = null;
+  /** Cursor for the stranded-activation scan, kept separately from the others. */
+  private strandedCursor: SweepCursor | null = null;
   /** Rows that failed, keyed by session id, with the time they may be retried. */
   private readonly failedUntil = new Map<string, number>();
 
@@ -98,6 +107,11 @@ export class SettlementSweeperService implements OnApplicationBootstrap, OnModul
   /** Total number of waiting sessions cancelled by this sweeper instance. */
   get cancelledCount(): number {
     return this.totalCancelledCount;
+  }
+
+  /** Total number of stranded waiting sessions activated by this sweeper instance. */
+  get activatedCount(): number {
+    return this.totalActivatedCount;
   }
 
   onApplicationBootstrap(): void {
@@ -137,6 +151,7 @@ export class SettlementSweeperService implements OnApplicationBootstrap, OnModul
       try {
         recovered = await this.settleStuckWagers(runner);
         recovered += await this.cancelAbandonedSessions(runner);
+        recovered += await this.activateStrandedSessions(runner);
       } finally {
         await runner.query('SELECT pg_advisory_unlock($1)', [SETTLEMENT_SWEEPER_LOCK_KEY]);
       }
@@ -281,6 +296,94 @@ export class SettlementSweeperService implements OnApplicationBootstrap, OnModul
       `,
       params,
     );
+  }
+
+  /**
+   * Pages through waiting head-to-head sessions whose wager is fully staked
+   * (both stakes confirmed) and activates them, recovering a `wager.staked`
+   * event that was missed (e.g. the process restarted between the wager
+   * becoming staked and the listener running). Partially funded wagers stay
+   * `awaiting_stakes` and are never selected, so they remain waiting.
+   */
+  private async activateStrandedSessions(runner: QueryRunner): Promise<number> {
+    let activatedInPass = 0;
+    const deadline = Date.now() + SETTLEMENT_SWEEPER_MAX_PASS_MS;
+    const batchSize = SETTLEMENT_SWEEPER_BATCH_SIZE;
+    let cursor = this.strandedCursor;
+
+    for (;;) {
+      const rows: StrandedRow[] = await this.fetchStrandedRows(runner, cursor, batchSize);
+      if (rows.length === 0) {
+        this.strandedCursor = null;
+        break;
+      }
+
+      for (const row of rows) {
+        if (Date.now() >= deadline) break;
+        cursor = { updatedAt: row.cursorUpdatedAt, id: row.id };
+        this.strandedCursor = cursor;
+        if ((this.failedUntil.get(row.id) ?? 0) > Date.now()) continue;
+        if (await this.activateRow(row)) activatedInPass++;
+      }
+
+      if (Date.now() >= deadline) break;
+      if (rows.length < batchSize) {
+        this.strandedCursor = null;
+        break;
+      }
+    }
+
+    return activatedInPass;
+  }
+
+  private fetchStrandedRows(
+    runner: QueryRunner,
+    cursor: SweepCursor | null,
+    limit: number,
+  ): Promise<StrandedRow[]> {
+    const params: unknown[] = [limit];
+    let after = '';
+    if (cursor) {
+      params.push(cursor.updatedAt, cursor.id);
+      after = `AND (s."updatedAt", s.id) > ($2::timestamptz, $3::uuid)`;
+    }
+    return runner.query(
+      `
+      SELECT s.id,
+             to_char(s."updatedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorUpdatedAt"
+      FROM game_sessions s
+      INNER JOIN pvp_wagers w ON w."matchId" = CAST(s.id AS varchar)
+      WHERE s.mode = 'head_to_head'
+        AND s.status = 'waiting'
+        AND w.status = 'staked'
+        AND w."playerAStakedAt" IS NOT NULL
+        AND w."playerBStakedAt" IS NOT NULL
+        ${after}
+      ORDER BY s."updatedAt" ASC, s.id ASC
+      LIMIT $1
+      `,
+      params,
+    );
+  }
+
+  private async activateRow(row: StrandedRow): Promise<boolean> {
+    try {
+      await this.games.activate(row.id);
+      this.totalActivatedCount++;
+      this.failedUntil.delete(row.id);
+      this.logger.warn(
+        `Settlement sweeper activated stranded session ${row.id} ` +
+          `(lost event detected; total activated: ${this.totalActivatedCount})`,
+      );
+      return true;
+    } catch (err) {
+      this.failedUntil.set(row.id, Date.now() + SETTLEMENT_SWEEPER_FAILURE_BACKOFF_MS);
+      this.logger.error(
+        `Settlement sweeper failed to activate stranded session ${row.id}`,
+        (err as Error).stack,
+      );
+      return false;
+    }
   }
 
   private async cancelRow(row: AbandonedRow): Promise<boolean> {
