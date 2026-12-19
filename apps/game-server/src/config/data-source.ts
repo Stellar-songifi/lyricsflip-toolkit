@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import * as dotenv from 'dotenv';
 import { DataSource } from 'typeorm';
 import { User } from '../modules/users/entities/user.entity';
+import { XpEvent } from '../modules/users/entities/xp-event.entity';
 import { Lyric } from '../modules/lyrics/entities/lyric.entity';
 import { GameSession } from '../modules/game/entities/game-session.entity';
 import { Notification } from '../modules/notifications/entities/notification.entity';
@@ -25,6 +26,7 @@ export const AppDataSource = new DataSource({
   database: database.database,
   entities: [
     User,
+    XpEvent,
     Lyric,
     GameSession,
     Notification,

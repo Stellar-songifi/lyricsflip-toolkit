@@ -2,6 +2,7 @@ import { ConflictException, Injectable, NotFoundException } from '@nestjs/common
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, In, Repository } from 'typeorm';
 import { LEVEL_THRESHOLDS, PlayerLevel, User } from './entities/user.entity';
+import { XpEvent } from './entities/xp-event.entity';
 import { isUniqueViolation } from '../../common/db-errors';
 
 export const LEADERBOARD_DEFAULT_LIMIT = 20;
@@ -126,7 +127,12 @@ export class UsersService {
    * overlapping calls all land (issue #98). The UPDATE locks the row until
    * commit, so the level is derived from a total no other call can change.
    */
-  async awardXp(userId: string, xpGained: number, wasCorrect: boolean): Promise<User> {
+  async awardXp(
+    userId: string,
+    xpGained: number,
+    wasCorrect: boolean,
+    source = 'guess',
+  ): Promise<User> {
     return this.usersRepository.manager.transaction(async (manager) => {
       await manager
         .createQueryBuilder()
@@ -139,6 +145,10 @@ export class UsersService {
         .where('id = :userId', { userId })
         .setParameters({ xpGained, correct: wasCorrect ? 1 : 0 })
         .execute();
+
+      // The ledger row shares this transaction with the lifetime total, so a
+      // rolled-back award leaves neither behind (issue #281).
+      await manager.insert(XpEvent, { userId, xp: xpGained, source });
 
       const user = await manager.findOne(User, { where: { id: userId } });
       if (!user) {

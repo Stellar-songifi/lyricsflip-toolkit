@@ -114,7 +114,7 @@ export class DailyService {
     if (!inserted.raw.length) {
       throw new BadRequestException("You've already answered this one today");
     }
-    await this.users.awardXp(userId, best.points, best.outcome !== GuessOutcome.MISS);
+    await this.users.awardXp(userId, best.points, best.outcome !== GuessOutcome.MISS, 'daily');
     const updatedView = await this.view(userId, date);
     if (updatedView.complete) {
       await this.updateDailyStreak(userId, date);
