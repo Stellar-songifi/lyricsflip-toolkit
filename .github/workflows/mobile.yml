@@ -24,6 +24,14 @@ on:
         description: "Path to a built .apk/.ipa in the workspace (plugin output or downloaded artifact)"
         type: string
         default: "apps/mobile/.maestro/app.apk"
+      build_artifact_name:
+        description: "Name of a workflow artifact containing the built .apk/.ipa (downloaded before Maestro runs)"
+        type: string
+        default: ""
+      build_revision:
+        description: "Expected build revision marker (e.g. git SHA) to verify against the artifact"
+        type: string
+        default: ""
 
 jobs:
   check:
@@ -55,20 +63,154 @@ jobs:
         working-directory: apps/mobile
         env:
           CI: "1"
-        run: npx expo export --platform android --output-dir .expo-export
-        run: npx expo export --platform android --output-dir .expo-export
+        run: |
+          set -o pipefail
+          npx expo export --platform android --output-dir .expo-export 2>&1 | tee android-export.log
 
-      # E2E needs an installable binary and a running game server in mock mode,
-      # so it is opt-in rather than blocking every pull request.
+      - name: Upload Android bundle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-android-bundle
+          path: apps/mobile/.expo-export
+          if-no-files-found: error
+
+      - name: Upload Android diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-android-diagnostics
+          path: apps/mobile/android-export.log
+          if-no-files-found: ignore
+
+  export-ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "npm"
+
+      - run: npm ci
+
+      - name: Build the SDK the app depends on
+        run: npm run build -w @lyricsflip-toolkit/sdk
+
+      - name: Bundle for iOS (Metro + Hermes)
+        working-directory: apps/mobile
+        env:
+          CI: "1"
+        run: |
+          set -o pipefail
+          npx expo export --platform ios --output-dir .expo-export-ios 2>&1 | tee ios-export.log
+
+      - name: Upload iOS bundle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-ios-bundle
+          path: apps/mobile/.expo-export-ios
+          if-no-files-found: error
+
+      - name: Upload iOS diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-ios-diagnostics
+          path: apps/mobile/ios-export.log
+          if-no-files-found: ignore
+
+  maestro:
+    runs-on: ubuntu-latest
+    # E2E needs an installable binary and a running game server in mock mode,
+    # so it is opt-in rather than blocking every pull request.
+    if: github.event_name == 'workflow_dispatch' && inputs.run_maestro
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate Maestro inputs before device allocation
+        env:
+          APP_ARTIFACT: ${{ inputs.app_artifact }}
+          BUILD_ARTIFACT_NAME: ${{ inputs.build_artifact_name }}
+        run: |
+          if [ -z "$APP_ARTIFACT" ] && [ -z "$BUILD_ARTIFACT_NAME" ]; then
+            echo "::error::Either app_artifact or build_artifact_name must be provided"
+            exit 1
+          fi
+          if [ -n "$APP_ARTIFACT" ] && [ -z "$BUILD_ARTIFACT_NAME" ] && [ ! -f "$APP_ARTIFACT" ]; then
+            echo "::error::app_artifact '$APP_ARTIFACT' does not exist in the workspace"
+            exit 1
+          fi
+
+      - name: Download selected build artifact
+        if: inputs.build_artifact_name != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.build_artifact_name }}
+          path: apps/mobile/.maestro/downloaded
+
+      - name: Resolve and verify build artifact
+        id: verify
+        env:
+          APP_ARTIFACT: ${{ inputs.app_artifact }}
+          BUILD_ARTIFACT_NAME: ${{ inputs.build_artifact_name }}
+          BUILD_REVISION: ${{ inputs.build_revision }}
+        run: |
+          set -euo pipefail
+          if [ -n "$BUILD_ARTIFACT_NAME" ]; then
+            APP_ARTIFACT="$(find apps/mobile/.maestro/downloaded -type f \( -name '*.apk' -o -name '*.ipa' \) | head -n 1)"
+          fi
+          if [ -z "$APP_ARTIFACT" ] || [ ! -f "$APP_ARTIFACT" ]; then
+            echo "::error::No installable .apk/.ipa found for Maestro"
+            exit 1
+          fi
+          case "$APP_ARTIFACT" in
+            *.apk) PLATFORM="android" ;;
+            *.ipa) PLATFORM="ios" ;;
+            *)
+              echo "::error::Unsupported artifact extension: $APP_ARTIFACT (expected .apk or .ipa)"
+              exit 1
+              ;;
+          esac
+          REVISION_FILE="$(dirname "$APP_ARTIFACT")/build-revision.txt"
+          if [ -n "$BUILD_REVISION" ]; then
+            if [ ! -f "$REVISION_FILE" ]; then
+              echo "::error::Missing build revision marker at $REVISION_FILE"
+              exit 1
+            fi
+            ACTUAL_REVISION="$(tr -d '[:space:]' < "$REVISION_FILE")"
+            if [ "$ACTUAL_REVISION" != "$BUILD_REVISION" ]; then
+              echo "::error::Build revision mismatch: expected $BUILD_REVISION, got $ACTUAL_REVISION"
+              exit 1
+            fi
+          fi
+          echo "artifact=$APP_ARTIFACT" >> "$GITHUB_OUTPUT"
+          echo "platform=$PLATFORM" >> "$GITHUB_OUTPUT"
+          echo "Tested build: $APP_ARTIFACT (platform=$PLATFORM, revision=${BUILD_REVISION:-unverified})"
+
       - name: Run Maestro Cloud flows
-        if: github.event_name == 'workflow_dispatch' && inputs.run_maestro
         env:
           MAESTRO_CLOUD_API_KEY: ${{ secrets.MAESTRO_CLOUD_API_KEY }}
           MAESTRO_CLOUD_PROJECT_ID: ${{ secrets.MAESTRO_CLOUD_PROJECT_ID }}
-          APP_ARTIFACT: ${{ inputs.app_artifact }}
+          APP_ARTIFACT: ${{ steps.verify.outputs.artifact }}
+          MAESTRO_FIXTURE_CONFIG: ${{ vars.MAESTRO_FIXTURE_CONFIG || 'apps/mobile/.maestro/fixtures.yaml' }}
         run: |
+          set -euo pipefail
           test -n "$MAESTRO_CLOUD_API_KEY"
           test -f "$APP_ARTIFACT"
+          mkdir -p maestro-results
           npx --yes maestro cloud --api-key "$MAESTRO_CLOUD_API_KEY" \
             --project-id "$MAESTRO_CLOUD_PROJECT_ID" \
-            "$APP_ARTIFACT" apps/mobile/.maestro
+            --env MAESTRO_FIXTURE_CONFIG="$MAESTRO_FIXTURE_CONFIG" \
+            --format junit --output maestro-results \
+            "$APP_ARTIFACT" apps/mobile/.maestro/sign-in.yaml apps/mobile/.maestro/solo.yaml
+
+      - name: Publish Maestro results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-maestro-results-${{ steps.verify.outputs.platform || 'unknown' }}
+          path: maestro-results
+          if-no-files-found: ignore

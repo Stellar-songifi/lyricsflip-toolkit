@@ -3,8 +3,7 @@ import { ApiBearerAuth, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import { GameService } from './game.service';
 import { CreateSessionDto } from './dto/create-session.dto';
 import { SubmitGuessDto } from './dto/submit-guess.dto';
-import { GameSessionResponseDto, OpenRoomResponseDto } from './dto/game-session.dto';
-import { GameSessionResponseDto, MatchHistoryEntryDto } from './dto/game-session.dto';
+import { GameSessionResponseDto, MatchHistoryEntryDto, OpenRoomResponseDto } from './dto/game-session.dto';
 import { HistoryQueryDto } from './dto/history-query.dto';
 import { GameMode } from './entities/game-session.entity';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -30,8 +29,8 @@ export class GameController {
     return this.gameService.createSession(userId, dto.mode, {
       genre: dto.genre,
       decade: dto.decade,
+      maxPlayers: dto.maxPlayers,
     });
-    return this.gameService.createSession(userId, dto.mode, { maxPlayers: dto.maxPlayers });
   }
 
   @Post('sessions/:id/join')

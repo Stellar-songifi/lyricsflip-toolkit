@@ -64,7 +64,24 @@ npx expo start
 | `EXPO_PUBLIC_API_URL` | `http://localhost:3001` | The game server |
 | `EXPO_PUBLIC_STELLAR_NETWORK_PASSPHRASE` | testnet | Anything but a test network is refused |
 | `EXPO_PUBLIC_FRIENDBOT_URL` | `https://friendbot.stellar.org` | Funds the device wallet |
+| `EXPO_PUBLIC_PVP_ESCROW_CONTRACT_ID` | unset | PvP escrow contract ID on the same testnet as the RPC URL |
+| `EXPO_PUBLIC_SOROBAN_RPC_URL` | unset | Soroban RPC endpoint used for direct escrow reads |
 | `EXPO_PUBLIC_SENTRY_DSN` | unset | Sentry DSN; crash reporting is a no-op without it |
+
+### Independent escrow access
+
+`getEscrowContext` reads the PvP escrow contract directly over Soroban RPC when both
+`EXPO_PUBLIC_PVP_ESCROW_CONTRACT_ID` and `EXPO_PUBLIC_SOROBAN_RPC_URL` are set. Pick the contract ID
+and RPC URL from the **same testnet deployment** — the contract ID deployed by the game server's
+network configuration and the RPC endpoint that serves that network (for example
+`https://soroban-testnet.stellar.org` for Stellar testnet). A contract ID from one deployment paired
+with another network's RPC will fail to load the contract.
+
+With complete configuration, a pot read succeeds without calling the game API. If the contract ID is
+missing (or the network settings are incomplete), `getEscrowContext` falls back to the game API and
+logs setup guidance pointing at these two variables. The offline-server smoke test
+(`npm test -w @lyricsflip-toolkit/mobile -- escrow`) exercises a pot read against a reachable RPC
+fixture with no game server running.
 
 Push notifications need a physical device and an EAS project id (`extra.eas.projectId`, added by
 `eas init`). Without one, the app skips push registration and everything else works.
@@ -77,7 +94,12 @@ npm test -w @lyricsflip-toolkit/mobile              # jest-expo
 npm run bundle:check -w @lyricsflip-toolkit/mobile  # Metro + Hermes Android bundle
 ```
 
-CI runs all three. The app has not been run on a physical device or emulator in CI.
+CI runs all three. The `mobile` workflow also exports **both** platform bundles — Android and iOS —
+using the built SDK and the shared lockfile. Each target uploads its own artifact and diagnostics
+(bundle output and logs are kept separate per platform), so a failure in one target doesn't hide the
+other. A platform-specific import that only breaks iOS (for example an iOS-only module path) fails
+the iOS export check and reports the offending module path. The app has not been run on a physical
+device or emulator in CI.
 
 ## End-to-end tests and builds
 
@@ -85,6 +107,21 @@ CI runs all three. The app has not been run on a physical device or emulator in 
 head-to-head match. They are run manually from the `mobile` workflow (`workflow_dispatch`, with E2E
 enabled) against a built app and a game server using mock settlement; they are intentionally not part
 of every PR because they need a device/emulator and server credentials.
+
+### Reproducible device smoke tests
+
+A clean runner can go from a build artifact to installed flows in one dispatch:
+
+1. **Validate inputs first.** The workflow checks the selected build artifact name, platform and
+   revision inputs before any device or emulator is allocated, so a missing or malformed input fails
+   immediately instead of after a runner is provisioned.
+2. **Download and verify the artifact.** The selected build artifact is downloaded and its platform
+   and revision are verified against the dispatch inputs. The run summary records which build was
+   tested.
+3. **Run the smoke flows.** The sign-in and solo flows run with fixture configuration (a game server
+   in mock settlement mode and fixture accounts) against the installed app.
+4. **Publish per-flow results.** Maestro results are uploaded per flow, so each flow's pass/fail is
+   visible in the run artifacts.
 
 `apps/mobile/eas.json` defines `development`, `preview` and `production` build profiles. The manual
 `release` workflow builds (and optionally submits) with EAS; see [`release.md`](release.md).

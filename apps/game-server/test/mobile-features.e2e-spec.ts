@@ -178,6 +178,35 @@ describe('features the mobile app relies on (e2e)', () => {
     });
   });
 
+  describe('room capacity with lyric filters', () => {
+    it('stores genre, decade and maxPlayers, and enforces the limit on join and in the lobby', async () => {
+      const host = await signIn(app);
+      const guest = await signIn(app);
+      const extra = await signIn(app);
+
+      const created = await request(server)
+        .post('/game/sessions')
+        .set(...auth(host))
+        .send({ genre: 'pop', decade: 1990, maxPlayers: 2 })
+        .expect(201);
+
+      const sessionId = created.body.id ?? created.body.sessionId;
+      expect(created.body.genre).toBe('pop');
+      expect(created.body.decade).toBe(1990);
+      expect(created.body.maxPlayers).toBe(2);
+
+      const rooms = await request(server).get('/game/rooms').set(...auth(host)).expect(200);
+      const room = rooms.body.find((r: { id?: string; sessionId?: string }) => (r.id ?? r.sessionId) === sessionId);
+      expect(room).toBeDefined();
+      expect(room.genre).toBe('pop');
+      expect(room.decade).toBe(1990);
+      expect(room.maxPlayers).toBe(2);
+
+      await request(server).post(`/game/sessions/${sessionId}/join`).set(...auth(guest)).expect(201);
+      await request(server).post(`/game/sessions/${sessionId}/join`).set(...auth(extra)).expect(400);
+    });
+  });
+
   it('keeps the test-token faucet off outside stellar mode on a test network', async () => {
     const player = await signIn(app);
     const info = await request(server).get('/faucet').set(...auth(player)).expect(200);
