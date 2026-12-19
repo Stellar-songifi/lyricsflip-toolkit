@@ -233,12 +233,11 @@ export class GameService {
       currentRound: 1,
       totalRounds,
       roundSeconds,
-      roundStartedAt: shownAt,
+      // A room's first deadline starts when the host starts the game.
+      roundStartedAt: isRoom ? null : shownAt,
       currentLyricShownAt: shownAt,
       genre: options.genre ?? null,
       decade: options.decade ?? null,
-      // A room's first deadline starts when the host starts the game.
-      roundStartedAt: isRoom ? null : new Date(this.now()),
       scores: { [hostUserId]: 0 },
       xpAwarded: { [hostUserId]: 0 },
       currentStreak: {},
@@ -306,8 +305,10 @@ export class GameService {
       if (session.status !== GameSessionStatus.WAITING) {
         throw new BadRequestException('This room is not waiting to start');
       }
+      const shownAt = new Date(this.now());
       session.status = GameSessionStatus.ACTIVE;
-      session.roundStartedAt = new Date(this.now());
+      session.roundStartedAt = shownAt;
+      session.currentLyricShownAt = shownAt;
       return manager.save(GameSession, session);
     });
   }
