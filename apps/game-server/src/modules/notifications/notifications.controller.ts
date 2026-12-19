@@ -15,10 +15,8 @@ class NotificationsQueryDto {
   limit?: number;
 
   @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(0)
-  offset?: number;
+  @IsString()
+  cursor?: string;
 
   @IsOptional()
   @Type(() => Boolean)

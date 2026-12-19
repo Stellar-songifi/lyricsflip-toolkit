@@ -61,6 +61,14 @@ export class GameSessionResponseDto {
   })
   scores: Record<string, number>;
 
+  @ApiProperty({
+    type: Object,
+    additionalProperties: { type: 'number' },
+    description: 'Consecutive-correct count per player id.',
+    example: { '7f3c1b9e-0a5d-4a4e-9a2b-2c1f4f6d8e01': 2 },
+  })
+  currentStreak: Record<string, number>;
+
   @ApiProperty({ type: String, format: 'date-time' })
   createdAt: Date;
 

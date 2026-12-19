@@ -27,21 +27,46 @@ export function usePlaySession(sessionId: string | undefined, pollMs = 2000) {
   const lastRound = useRef<number | null>(null);
   const lastScores = useRef<Record<string, number> | null>(null);
   const wasOnline = useRef(online);
+  const requestSeq = useRef(0);
+  const appliedSeq = useRef(0);
+
+  // Session-scoped state must not leak across sessions: switching from A to B
+  // would otherwise compare B's scores against A's and skip B's first lyric
+  // because `lastRound` already equals 1.
+  useEffect(() => {
+    requestSeq.current += 1;
+    appliedSeq.current = requestSeq.current;
+    lastRound.current = null;
+    lastScores.current = null;
+    setSession(null);
+    setLyric(null);
+    setOutcome(null);
+    setStreak(0);
+    setError(null);
+  }, [sessionId]);
 
   const refresh = useCallback(async () => {
     if (!sessionId || !isOnline()) return;
+    const seq = ++requestSeq.current;
     try {
       const next = await api.game.get(sessionId);
+      if (seq < appliedSeq.current) return;
+      appliedSeq.current = seq;
       if (lastScores.current && scoresChanged(lastScores.current, next.scores)) {
         announceScoreUpdate(next.scores, user?.id);
       }
       lastScores.current = next.scores;
       setSession(next);
+      setStreak(next.currentStreak?.[user?.id ?? ''] ?? 0);
       if (next.status === 'active' && next.currentRound !== lastRound.current) {
+        const nextLyric = await api.game.lyric(sessionId);
+        if (seq < appliedSeq.current) return;
         lastRound.current = next.currentRound;
-        setLyric(await api.game.lyric(sessionId));
+        setLyric(nextLyric);
+        setError(null);
       }
     } catch (err) {
+      if (seq < appliedSeq.current) return;
       setError((err as Error).message);
     }
   }, [api, sessionId, user?.id]);
@@ -69,6 +94,7 @@ export function usePlaySession(sessionId: string | undefined, pollMs = 2000) {
         hapticForOutcome(result.outcome);
         announceGuessResult(result.outcome, result.pointsAwarded, result.streak);
         if (result.nextLyric) {
+          appliedSeq.current = ++requestSeq.current;
           lastRound.current = (lastRound.current ?? 0) + 1;
           setLyric(result.nextLyric);
         }

@@ -38,6 +38,8 @@ export interface GameSession {
   currentRound: number;
   totalRounds: number;
   scores: Record<string, number>;
+  /** Per-player consecutive-correct count, keyed by userId. */
+  currentStreak?: Record<string, number>;
   createdAt?: string;
 }
 
