@@ -466,10 +466,13 @@ export class SorobanRpc {
    */
   async waitFor(hash: string, args: SubmitArgs = {}): Promise<Submission> {
     const options = submitOptions(args);
+    const attempts = options.pollAttempts ?? this.pollAttempts;
     try {
+      // Poll each endpoint in turn: a node that times out mid-poll must not
+      // stop the next one from confirming the same hash.
       const result = await this.withFailover((server) =>
         server.pollTransaction(hash, {
-          attempts: options.pollAttempts ?? this.pollAttempts,
+          attempts,
           sleepStrategy: rpc.LinearSleepStrategy,
         }),
       );
