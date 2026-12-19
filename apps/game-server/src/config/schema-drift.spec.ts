@@ -1,5 +1,5 @@
 import { Column, DataSource, Entity, PrimaryGeneratedColumn } from 'typeorm';
-import { AppDataSource } from './data-source';
+import { createAppDataSource } from './data-source';
 import { detectSchemaDrift, formatSchemaDrift, tableForQuery } from './schema-drift';
 
 /**
@@ -25,13 +25,14 @@ describe('schema drift', () => {
   });
 
   it('reports no pending DDL after running the committed migrations', async () => {
-    await AppDataSource.initialize();
+    const dataSource = createAppDataSource();
+    await dataSource.initialize();
     try {
-      await AppDataSource.runMigrations();
-      const drift = await detectSchemaDrift(AppDataSource);
+      await dataSource.runMigrations();
+      const drift = await detectSchemaDrift(dataSource);
       expect(drift).toEqual([]);
     } finally {
-      await AppDataSource.destroy();
+      await dataSource.destroy();
     }
   });
 
@@ -46,7 +47,7 @@ describe('schema drift', () => {
     }
 
     const drifted = new DataSource({
-      ...AppDataSource.options,
+      ...createAppDataSource().options,
       entities: [DriftedGameSession],
       synchronize: false,
     });
