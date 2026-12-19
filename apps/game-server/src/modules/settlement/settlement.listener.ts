@@ -5,6 +5,25 @@ import { GameMode } from '../game/entities/game-session.entity';
 import { GameService, SessionFinishedEvent } from '../game/game.service';
 import { headToHeadResult } from '../game/match-result';
 import { MetricsService, SettlementOutcome } from '../../metrics/metrics.service';
+import { RequestContext } from '../../config/request-context';
+
+/** How a settlement attempt was triggered. */
+export type SettlementTrigger = 'session.finished' | 'sweeper.recovery';
+
+/**
+ * Shared structured event emitted once per settlement attempt, on both the
+ * normal completion path and the sweeper recovery path. `matchId` is the game
+ * session id, so an attempt is searchable even when no HTTP request id exists.
+ */
+export interface SettlementOutcomeEvent {
+  message: string;
+  event: 'settlement.outcome';
+  matchId: string;
+  wagerId: string | null;
+  trigger: SettlementTrigger;
+  outcome: SettlementOutcome | 'skipped';
+  requestId?: string;
+}
 
 /**
  * Connects LyricsFlip matches to the toolkit's wagers. A wager's `matchId`
@@ -25,6 +44,7 @@ export class SettlementListener {
     private readonly wagers: WagerService,
     private readonly games: GameService,
     private readonly metrics: MetricsService,
+    private readonly requestContext?: RequestContext,
   ) {}
 
   @OnEvent('game.session.finished', { async: true, promisify: true })
@@ -38,24 +58,30 @@ export class SettlementListener {
       if (wager) {
         const outcome = settlementOutcome(wager.status);
         if (outcome) this.recordSettlement(outcome, startedAt);
-        this.logger.log(`Session ${event.sessionId} settled: wager ${wager.id} is ${wager.status}`);
-        this.logger.log({
-          message: 'Session settlement completed',
-          event: 'settlement.completed',
-          requestId: event.requestId,
-          sessionId: event.sessionId,
+        this.logOutcome({
+          matchId: event.sessionId,
           wagerId: wager.id,
-          wagerStatus: wager.status,
+          trigger: 'session.finished',
+          outcome: outcome ?? 'skipped',
+          requestId: event.requestId ?? this.requestContext?.requestId,
         });
       }
     } catch (err) {
       this.recordSettlement('failed', startedAt);
       // The wager stays as it was; the reconciler and operators take over.
       const error = err instanceof Error ? err : new Error(String(err));
+      this.logOutcome({
+        matchId: event.sessionId,
+        wagerId: null,
+        trigger: 'session.finished',
+        outcome: 'failed',
+        requestId: event.requestId ?? this.requestContext?.requestId,
+      });
       this.logger.error({
         message: 'Session settlement failed',
         event: 'settlement.failed',
-        requestId: event.requestId,
+        requestId: event.requestId ?? this.requestContext?.requestId,
+        matchId: event.sessionId,
         sessionId: event.sessionId,
         error: {
           name: error.name,
@@ -64,6 +90,17 @@ export class SettlementListener {
         },
       });
     }
+  }
+
+  /** Emits the shared outcome event; one per settlement attempt. */
+  private logOutcome(payload: Omit<SettlementOutcomeEvent, 'message' | 'event'>): void {
+    const entry: SettlementOutcomeEvent = {
+      message: `Settlement ${payload.outcome} for match ${payload.matchId}`,
+      event: 'settlement.outcome',
+      ...payload,
+    };
+    if (entry.outcome === 'failed') this.logger.error(entry);
+    else this.logger.log(entry);
   }
 
   private recordSettlement(outcome: SettlementOutcome, startedAt: bigint): void {

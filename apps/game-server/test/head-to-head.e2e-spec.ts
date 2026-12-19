@@ -1,4 +1,5 @@
 import { INestApplication } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { WsException } from '@nestjs/websockets';
 import request from 'supertest';
 import { LYRICS, Player, auth, bootApp, eventually, resetDatabase, signIn } from './e2e-app';
@@ -168,6 +169,67 @@ describe('staked head-to-head match (e2e, mock settlement)', () => {
     expect(notes.find((n: { type: string }) => n.type === 'wager.won').message).toMatch(/10\.0/);
     const aliceNotes = await request(server).get('/notifications').set(...auth(alice)).expect(200);
     expect(aliceNotes.body.map((n: { type: string }) => n.type)).toContain('wager.lost');
+  });
+
+  it('refunds both players on a draw and ignores a replayed finish event (issue #350)', async () => {
+    const alice = await signIn(app);
+    const bob = await signIn(app);
+    const { gameSessionId, wagerId } = await stakedMatch(alice, bob);
+    await stake(alice, wagerId);
+    await stake(bob, wagerId);
+    await eventually(async () => {
+      const s = await request(server).get(`/game/sessions/${gameSessionId}`).set(...auth(alice));
+      return s.body.status === 'active';
+    });
+
+    // Ten rounds, both players answer correctly: the scores end level.
+    for (let round = 0; round < 10; round++) {
+      for (const player of [alice, bob]) {
+        const guess = await titleOfCurrentLyric(player, gameSessionId);
+        await request(server)
+          .post('/game/guess')
+          .set(...auth(player))
+          .send({ sessionId: gameSessionId, guess })
+          .expect(201);
+      }
+    }
+
+    const session = await request(server)
+      .get(`/game/sessions/${gameSessionId}`)
+      .set(...auth(alice))
+      .expect(200);
+    expect(session.body.status).toBe('finished');
+
+    const settled = await eventually(async () => {
+      const w = await request(server).get(`/wagers/${wagerId}`).set(...auth(bob));
+      return w.body.status === 'refunded' ? w.body : null;
+    });
+    expect(settled.winnerId).toBeNull();
+    expect(settled.settlementKind).toBe('refund');
+    expect(settled.settlementTxHash).toMatch(/^mock:/);
+
+    // Both players are told their stake came back.
+    for (const player of [alice, bob]) {
+      const notes = await eventually(async () => {
+        const res = await request(server).get('/notifications').set(...auth(player));
+        return res.body.some((n: { type: string }) => n.type === 'wager.refunded') ? res.body : null;
+      });
+      expect(notes.map((n: { type: string }) => n.type)).toContain('wager.refunded');
+    }
+
+    // Replaying the finish event must not move the pot a second time.
+    const events = app.get(EventEmitter2);
+    events.emit('game.session.finished', {
+      sessionId: gameSessionId,
+      mode: 'head_to_head',
+      playerIds: [alice.id, bob.id],
+      scores: { [alice.id]: 10, [bob.id]: 10 },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const after = await request(server).get(`/wagers/${wagerId}`).set(...auth(alice)).expect(200);
+    expect(after.body.status).toBe('refunded');
+    expect(after.body.settlementTxHash).toBe(settled.settlementTxHash);
   });
 
   it('forbids third parties from reading session state and lyric via HTTP and socket (issue #29)', async () => {

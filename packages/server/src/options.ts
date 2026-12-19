@@ -132,6 +132,10 @@ export type ReconcileSweepOutcome = 'success' | 'failed' | 'skipped';
 export interface ReconcileSweepObservation {
   outcome: ReconcileSweepOutcome;
   durationSeconds: number;
+  /** Wagers due at the sweep cutoff, not just the page selected for this sweep. */
+  backlog?: number;
+  /** Wagers selected for reconciliation in this sweep. */
+  selected?: number;
 }
 
 export interface ReconcileExhaustedObservation {

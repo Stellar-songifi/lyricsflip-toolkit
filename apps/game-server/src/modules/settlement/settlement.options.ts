@@ -76,11 +76,15 @@ export function settlementOptions(
       onReconcileSweep: ({
         outcome,
         durationSeconds,
+        backlog,
+        selected,
       }: {
         outcome: ReconcileSweepOutcome;
         durationSeconds: number;
+        backlog?: number;
+        selected?: number;
       }) => {
-        metrics.observeReconcileSweep(outcome, durationSeconds);
+        metrics.observeReconcileSweep(outcome, durationSeconds, backlog, selected);
       },
       onReconcileExhausted: () => {
         metrics.observeReconcileAttemptsExhausted();
