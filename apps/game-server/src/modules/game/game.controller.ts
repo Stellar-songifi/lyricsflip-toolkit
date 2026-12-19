@@ -47,6 +47,12 @@ export class GameController {
     return this.gameService.startRoom(id, userId);
   }
 
+  /** Active lyric counts by genre and decade for the session setup UI (issue #306). */
+  @Get('lyrics/availability')
+  lyricAvailability() {
+    return this.gameService.lyricAvailability();
+  }
+
   /** Rooms waiting in their lobby with a free seat, newest first. */
   @Get('rooms')
   @ApiOkResponse({ type: [OpenRoomResponseDto] })

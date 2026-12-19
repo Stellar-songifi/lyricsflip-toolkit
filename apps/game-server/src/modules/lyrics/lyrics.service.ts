@@ -20,6 +20,12 @@ export interface LyricFilters {
   decade?: number | null;
 }
 
+/** Active lyric counts grouped by genre and by decade. */
+export interface LyricAvailability {
+  byGenre: Record<string, number>;
+  byDecade: Record<number, number>;
+}
+
 /** Human-readable form of the active filters, e.g. `genre "pop" and decade 2010`. */
 export function describeFilters(filters: LyricFilters): string {
   const parts: string[] = [];
@@ -51,6 +57,36 @@ export class LyricsService implements OnModuleInit {
     const qb = this.lyricsRepository.createQueryBuilder('lyric');
     applyFilters(qb, filters);
     return qb.getCount();
+  }
+
+  /**
+   * Active (non-retired) lyric counts grouped by genre and by decade, using the
+   * same predicates as session creation. Carries no answer text, so it is safe
+   * to expose to players previewing a session setup (issue #306).
+   */
+  async availability(): Promise<LyricAvailability> {
+    const byGenreRows = await this.lyricsRepository
+      .createQueryBuilder('lyric')
+      .select('lyric.genre', 'genre')
+      .addSelect('COUNT(*)', 'count')
+      .groupBy('lyric.genre')
+      .getRawMany<{ genre: string; count: string }>();
+    const byDecadeRows = await this.lyricsRepository
+      .createQueryBuilder('lyric')
+      .select('lyric.decade', 'decade')
+      .addSelect('COUNT(*)', 'count')
+      .groupBy('lyric.decade')
+      .getRawMany<{ decade: string; count: string }>();
+
+    const byGenre: Record<string, number> = {};
+    for (const row of byGenreRows) {
+      byGenre[row.genre] = Number(row.count);
+    }
+    const byDecade: Record<number, number> = {};
+    for (const row of byDecadeRows) {
+      byDecade[Number(row.decade)] = Number(row.count);
+    }
+    return { byGenre, byDecade };
   }
 
   /** Looks a lyric up by id, retired ones included: an in-progress round still needs it. */
