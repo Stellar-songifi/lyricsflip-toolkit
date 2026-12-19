@@ -536,12 +536,10 @@ export class GameService {
                 windowMs: session.roundSeconds * 1000,
               }
             : undefined;
+        // A guess can name either the title or the artist; `scoreLyricGuess`
+        // scores both, honours aliases and featured-artist credits, and only
+        // adds the speed bonus where the mode enables it.
         ({ outcome, points } = scoreLyricGuess(guessText, lyric, streak, timing));
-        // A guess can name either the title or the artist — score against both
-        // and keep whichever classifies better.
-        const byTitle = scoreGuess(guessText, lyric.title, lyric.difficulty, streak);
-        const byArtist = scoreGuess(guessText, lyric.artist, lyric.difficulty, streak);
-        ({ outcome, points } = byArtist.points > byTitle.points ? byArtist : byTitle);
       }
 
       if (outcome === GuessOutcome.CORRECT) {
