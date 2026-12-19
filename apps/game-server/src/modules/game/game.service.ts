@@ -240,6 +240,7 @@ export class GameService {
       // A room's first deadline starts when the host starts the game.
       roundStartedAt: isRoom ? null : new Date(this.now()),
       scores: { [hostUserId]: 0 },
+      xpAwarded: { [hostUserId]: 0 },
       currentStreak: {},
       seenLyricIds: [lyric.id],
       roundAnswers: {},
@@ -286,6 +287,7 @@ export class GameService {
 
       session.playerIds = [...session.playerIds, userId];
       session.scores[userId] = 0;
+      session.xpAwarded = { ...(session.xpAwarded ?? {}), [userId]: 0 };
       session.currentStreak[userId] = 0;
       return manager.save(GameSession, session);
     });
@@ -565,11 +567,13 @@ export class GameService {
       const alreadyAwarded = session.scores[userId] ?? 0;
       const isSolo = session.mode === GameMode.SOLO;
       const cap = this.configService.get('soloXpCap', { infer: true });
-      const remaining = isSolo ? Math.max(0, cap - alreadyAwarded) : finalPoints;
+      const xpAwardedSoFar = session.xpAwarded?.[userId] ?? 0;
+      const remaining = isSolo ? Math.max(0, cap - xpAwardedSoFar) : finalPoints;
       const xpAward = isSolo ? Math.min(finalPoints, remaining) : finalPoints;
       const capHit = isSolo && xpAward < finalPoints;
 
       session.scores[userId] = alreadyAwarded + finalPoints;
+      session.xpAwarded = { ...(session.xpAwarded ?? {}), [userId]: xpAwardedSoFar + xpAward };
 
       // Record this player's answer for the current round.
       answersThisRound[userId] = { outcome, points };
@@ -726,6 +730,7 @@ export class GameService {
         roundStartedAt: null,
         currentLyricShownAt: null,
         scores: session.scores,
+        xpAwarded: session.xpAwarded,
         currentStreak: session.currentStreak,
         roundAnswers: session.roundAnswers,
       };
@@ -840,6 +845,7 @@ export class GameService {
       {
         ...finished,
         scores: session.scores,
+        xpAwarded: session.xpAwarded,
         currentStreak: session.currentStreak,
         roundAnswers: session.roundAnswers,
       },
