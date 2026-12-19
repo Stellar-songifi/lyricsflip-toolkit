@@ -370,8 +370,14 @@ describe('ChallengesService.accept is atomic (issue #34)', () => {
     };
     // Committed state, plus a staged copy the transaction writes to.
     const db = { challenge: { ...pending }, sessions: [] as string[] };
-    const manager = {
+    const manager: {
+      update: jest.Mock;
+      createQueryBuilder: jest.Mock;
+      findOne: jest.Mock;
+    } = {
       update: jest.fn(),
+      createQueryBuilder: jest.fn(),
+      findOne: jest.fn(),
     };
     const repo = {
       findOne: jest.fn(async () => ({ ...db.challenge })),
@@ -385,6 +391,36 @@ describe('ChallengesService.accept is atomic (issue #34)', () => {
               return { affected: 1 };
             },
           );
+          manager.findOne.mockImplementation(async () => ({ ...staged.challenge }));
+          manager.createQueryBuilder.mockImplementation(() => {
+            const qb: {
+              _set?: Record<string, unknown>;
+              _where?: { status?: string };
+              update: () => unknown;
+              set: (set: Record<string, unknown>) => unknown;
+              where: (sql: string, params: { status?: string }) => unknown;
+              execute: () => Promise<{ affected: number }>;
+            } = {
+              update: () => qb,
+              set: (set) => {
+                qb._set = set;
+                return qb;
+              },
+              where: (_sql, params) => {
+                qb._where = params;
+                return qb;
+              },
+              execute: async () => {
+                if (qb._where?.status && staged.challenge.status !== qb._where.status) {
+                  return { affected: 0 };
+                }
+                if (staged.challenge.expiresAt.getTime() <= Date.now()) return { affected: 0 };
+                Object.assign(staged.challenge, qb._set as Record<string, unknown>);
+                return { affected: 1 };
+              },
+            };
+            return qb;
+          });
           stagedRef.current = staged;
           const result = await fn(manager); // throws → staged is discarded
           Object.assign(db, staged);
@@ -431,6 +467,16 @@ describe('ChallengesService.accept is atomic (issue #34)', () => {
     await expect(service.accept('ABCDEF', 'joiner')).rejects.toThrow('no wager');
     expect(db.sessions).toEqual([]);
     expect(db.challenge).toMatchObject({ status: ChallengeStatus.PENDING, gameSessionId: null });
+  });
+
+  it('creates no session when the invitation elapsed before the claim', async () => {
+    const { service, db, gameService } = acceptSetup();
+    db.challenge.expiresAt = new Date(Date.now() - 1_000);
+
+    await expect(service.accept('ABCDEF', 'joiner')).rejects.toThrow(/expired/);
+    expect(db.sessions).toEqual([]);
+    expect(db.challenge.status).toBe(ChallengeStatus.PENDING);
+    expect(gameService.createSession).not.toHaveBeenCalled();
   });
 
   it('commits accepted-with-session before talking to the chain', async () => {

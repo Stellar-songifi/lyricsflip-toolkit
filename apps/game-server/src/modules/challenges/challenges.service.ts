@@ -216,13 +216,29 @@ export class ChallengesService {
     const staked = Boolean(challenge.stakeAmount);
     const { gameSessionId, wagerId } = await this.challengesRepository.manager.transaction(
       async (manager) => {
-        // Claim the challenge first so two joiners can't both accept it.
-        const claimed = await manager.update(
-          Challenge,
-          { id: challenge.id, status: ChallengeStatus.PENDING },
-          { status: ChallengeStatus.ACCEPTED },
-        );
+        // Claim the challenge first so two joiners can't both accept it, and so
+        // an invitation that elapsed while this request was in flight cannot be
+        // claimed: the expiry check is part of the same conditional update.
+        const claimed = await manager
+          .createQueryBuilder()
+          .update(Challenge)
+          .set({ status: ChallengeStatus.ACCEPTED })
+          .where('id = :id AND status = :status AND "expiresAt" > NOW()', {
+            id: challenge.id,
+            status: ChallengeStatus.PENDING,
+          })
+          .execute();
         if (!claimed.affected) {
+          const current = await manager.findOne(Challenge, { where: { id: challenge.id } });
+          if (current?.status === ChallengeStatus.EXPIRED) {
+            throw new BadRequestException('This challenge has expired');
+          }
+          if (current?.status === ChallengeStatus.CANCELLED) {
+            throw new BadRequestException('This challenge has been cancelled');
+          }
+          if (current?.status === ChallengeStatus.PENDING) {
+            throw new BadRequestException('This challenge has expired');
+          }
           throw new BadRequestException('This challenge has already been accepted');
         }
 
