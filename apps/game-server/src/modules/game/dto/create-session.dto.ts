@@ -6,11 +6,15 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  Max,
   MaxLength,
+  Min,
 } from 'class-validator';
-import { GameMode } from '../entities/game-session.entity';
-import { IsEnum, IsInt, IsOptional, Max, Min } from 'class-validator';
-import { GameMode, MAX_ROOM_MAX_PLAYERS, MIN_ROOM_MAX_PLAYERS } from '../entities/game-session.entity';
+import {
+  GameMode,
+  MAX_ROOM_MAX_PLAYERS,
+  MIN_ROOM_MAX_PLAYERS,
+} from '../entities/game-session.entity';
 
 export class CreateSessionDto {
   @IsEnum(GameMode)
