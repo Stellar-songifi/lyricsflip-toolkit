@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert } from 'react-native';
+import { Alert, AppState } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { fromStroops } from '@lyricsflip-toolkit/sdk';
 import { Body, Button, ErrorText, Screen, Title } from '../../src/components/ui';
@@ -14,6 +14,7 @@ import {
   getPotSnapshot,
   getStakeTokenBalance,
   hasEnoughStake,
+  type PotSnapshot,
 } from '../../src/lib/escrow';
 import { getTestTokens } from '../../src/lib/test-tokens';
 
@@ -49,6 +50,17 @@ function useCountdown(deadline: string | null | undefined): string | null {
 }
 
 /**
+ * Wager lookup state (issue #338). `absent` is only ever reached from a
+ * successful empty lookup; a failed lookup is `unavailable` and keeps the last
+ * confirmed wager details so a staked pot never disappears on a refresh error.
+ */
+type WagerState =
+  | { status: 'loading'; wager: Wager | null }
+  | { status: 'absent'; wager: null }
+  | { status: 'loaded'; wager: Wager }
+  | { status: 'unavailable'; wager: Wager | null; error: string };
+
+/**
  * A head-to-head match. If it's staked, each player stakes first (signing
  * with the device wallet); play starts once the server confirms both stakes.
  * The server decides the winner and settles; this screen only shows it.
@@ -58,13 +70,17 @@ export default function Match() {
   const router = useRouter();
   const { api, user, wallet } = useSession();
   const { session, lyric, outcome, error, guess } = usePlaySession(id, 1500);
-  const [wager, setWager] = useState<Wager | null>(null);
+  const [wagerState, setWagerState] = useState<WagerState>({ status: 'loading', wager: null });
+  const wager = wagerState.wager;
   const [staking, setStaking] = useState(false);
   const [stakeError, setStakeError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const cancelledRef = useRef(false);
   // Escrow escape-hatch state (issues #118, #119).
-  const [pastDeadline, setPastDeadline] = useState(false);
+  // Refund eligibility comes only from the observed ledger snapshot (issue #339),
+  // never from the wall-clock invitation countdown.
+  const [potSnapshot, setPotSnapshot] = useState<PotSnapshot | null>(null);
+  const pastDeadline = potSnapshot?.pastDeadline ?? false;
   const [stakeBalance, setStakeBalance] = useState<bigint | null>(null);
   const [claiming, setClaiming] = useState(false);
   const [claimError, setClaimError] = useState<string | null>(null);
@@ -73,7 +89,17 @@ export default function Match() {
   const countdown = useCountdown(wager?.expiresAt);
 
   const loadWager = useCallback(async () => {
-    setWager(await api.wagers.forMatch(id).catch(() => null));
+    setWagerState((prev) => ({ status: 'loading', wager: prev.wager }));
+    try {
+      const next = await api.wagers.forMatch(id);
+      setWagerState(next ? { status: 'loaded', wager: next } : { status: 'absent', wager: null });
+    } catch (err) {
+      setWagerState((prev) => ({
+        status: 'unavailable',
+        wager: prev.wager,
+        error: (err as Error).message || 'Could not load the wager.',
+      }));
+    }
   }, [api, id]);
 
   useEffect(() => {
@@ -85,29 +111,48 @@ export default function Match() {
 
   // Read the on-chain pot + stake-token balance straight from Soroban RPC so
   // the reclaim/insufficient states work even if the game server is down.
+  const refreshPot = useCallback(async () => {
+    if (!wager || !wallet || !user) return;
+    try {
+      setPotSnapshot(await getPotSnapshot(api, wager.id));
+    } catch {
+      // Escrow not configured or RPC unreachable: leave reclaim UI hidden.
+    }
+    try {
+      setStakeBalance(await getStakeTokenBalance(api, wallet.publicKey()));
+    } catch {
+      // Balance is best-effort; the stake path still surfaces on-chain errors.
+    }
+  }, [api, wager, wallet, user]);
+
   useEffect(() => {
     if (!wager || !wallet || !user) return;
     if (session?.status !== 'waiting' && session?.status !== 'cancelled') return;
-    let active = true;
-    void (async () => {
-      try {
-        const snapshot = await getPotSnapshot(api, wager.id);
-        if (!active) return;
-        setPastDeadline(snapshot.pastDeadline);
-      } catch {
-        // Escrow not configured or RPC unreachable: leave reclaim UI hidden.
-      }
-      try {
-        const balance = await getStakeTokenBalance(api, wallet.publicKey());
-        if (active) setStakeBalance(balance);
-      } catch {
-        // Balance is best-effort; the stake path still surfaces on-chain errors.
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [api, wager, wallet, user, session?.status]);
+    void refreshPot();
+  }, [refreshPot, wager, wallet, user, session?.status]);
+
+  // Issue #339: re-read the pot when the app returns to the foreground so a
+  // deadline that passed while backgrounded is picked up without a restart.
+  useEffect(() => {
+    if (!wager || !wallet || !user) return;
+    if (session?.status !== 'waiting' && session?.status !== 'cancelled') return;
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') void refreshPot();
+    });
+    return () => sub.remove();
+  }, [refreshPot, wager, wallet, user, session?.status]);
+
+  // Issue #339: the wall-clock countdown is only an invitation deadline; when it
+  // elapses, re-read the ledger so eligibility reflects the observed chain state.
+  useEffect(() => {
+    if (!wager?.expiresAt) return;
+    const target = new Date(wager.expiresAt).getTime();
+    if (Number.isNaN(target)) return;
+    const delay = target - Date.now();
+    if (delay <= 0) return;
+    const timer = setTimeout(() => void refreshPot(), delay + 1000);
+    return () => clearTimeout(timer);
+  }, [wager?.expiresAt, refreshPot]);
 
   useEffect(() => {
     if (session?.status === 'finished') router.replace(`/results/${id}`);
@@ -131,7 +176,7 @@ export default function Match() {
       const signed = transaction
         ? signEnvelope(wallet, transaction.transactionXdr, transaction.networkPassphrase)
         : undefined;
-      setWager(await api.wagers.stake(wager.id, signed));
+      setWagerState({ status: 'loaded', wager: await api.wagers.stake(wager.id, signed) });
     } catch (err) {
       setStakeError((err as Error).message);
     } finally {
@@ -210,8 +255,36 @@ export default function Match() {
           <Body>
             {fromStroops(wager.stakeAmount)} test tokens each · {wager.status.replace('_', ' ')}
           </Body>
+        ) : wagerState.status === 'loading' ? (
+          <Body muted>Checking for a wager…</Body>
+        ) : wagerState.status === 'absent' ? (
+          <Body muted>No wager on this match — free play.</Body>
         ) : null}
-        {countdown ? <Body muted>Expires in {countdown}</Body> : null}
+        {countdown ? (
+          <Body muted>
+            {countdown === 'Expired'
+              ? 'Invitation expired — refund eligibility is checked against the ledger below.'
+              : `Invitation expires in ${countdown}`}
+          </Body>
+        ) : null}
+        {potSnapshot ? (
+          <Body muted>
+            {potSnapshot.pot && potSnapshot.latestLedger !== null
+              ? `Refund eligibility: pot deadline ledger ${potSnapshot.pot.deadlineLedger} · observed ledger ${potSnapshot.latestLedger}`
+              : 'Refund eligibility: ledger state unavailable.'}
+          </Body>
+        ) : null}
+        {wagerState.status === 'unavailable' ? (
+          <>
+            <Body muted>
+              {wager
+                ? 'Showing the last confirmed wager. Could not refresh it.'
+                : 'Could not load the wager for this match.'}
+            </Body>
+            <ErrorText>{wagerState.error}</ErrorText>
+            <Button label="Retry" onPress={() => void loadWager()} variant="secondary" />
+          </>
+        ) : null}
         {session.status === 'cancelled' ? (
           <Body muted>The match was cancelled. Any stake was returned.</Body>
         ) : iStaked ? (
@@ -220,7 +293,7 @@ export default function Match() {
             {pastDeadline ? (
               <>
                 <Body muted>
-                  The pot's deadline has passed. You can reclaim your stake now.
+                  The ledger is past the pot's deadline. You can reclaim your stake now.
                 </Body>
                 <Button
                   label="Reclaim my stake"

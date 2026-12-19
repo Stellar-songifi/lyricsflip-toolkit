@@ -16,6 +16,8 @@ interface Session {
   user: User | null;
   wallet: Keypair | null;
   ready: boolean;
+  /** A stored session is waiting for connectivity to restore its profile. */
+  restoring: boolean;
   signIn(): Promise<void>;
   signOut(): Promise<void>;
   refreshUser(): Promise<void>;
@@ -32,6 +34,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [wallet, setWallet] = useState<Keypair | null>(null);
   const [ready, setReady] = useState(false);
+  // True while a stored token exists but its profile could not be read yet
+  // (offline or server unavailable). The gate keeps waiting instead of
+  // bouncing the player to sign-in, and we retry once connectivity returns.
+  const [restoring, setRestoring] = useState(false);
   const { online } = useNetworkStatus();
   const onlineRef = useRef(online);
   useEffect(() => {
@@ -40,6 +46,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const clearSession = useCallback(async () => {
     token.current = null;
+    setRestoring(false);
     await secureStore.delete(TOKEN_KEY);
     setUser(null);
     // Gate in app/_layout.tsx sends a null user to /sign-in.
@@ -67,13 +74,44 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setWallet(await loadOrCreateWallet(secureStore));
         token.current = await secureStore.get(TOKEN_KEY);
         if (token.current) await refreshUser();
-      } catch {
-        token.current = null;
+      } catch (err) {
+        // A 401 already cleared the session via onUnauthorized; any other
+        // failure (offline, timeout, 5xx) is not proof the token is dead, so
+        // keep it and let the reconnect effect retry the profile read.
+        if (token.current && !(err instanceof ApiError && err.status === 401)) {
+          setRestoring(true);
+        } else {
+          token.current = null;
+        }
       } finally {
         setReady(true);
       }
     })();
   }, [refreshUser]);
+
+  // Retry the pending profile read once connectivity comes back.
+  useEffect(() => {
+    if (!online || !restoring) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const profile = await api.users.me();
+        if (cancelled) return;
+        setUser(profile);
+        setRestoring(false);
+      } catch (err) {
+        if (cancelled) return;
+        // Definitive expiry: onUnauthorized already cleared the session.
+        if (err instanceof ApiError && err.status === 401) {
+          setRestoring(false);
+        }
+        // Otherwise stay in restoring and wait for the next reconnect.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [online, restoring, api]);
 
   const signIn = useCallback(async () => {
     const keypair = wallet ?? (await loadOrCreateWallet(secureStore));
@@ -87,6 +125,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     token.current = accessToken;
     await secureStore.set(TOKEN_KEY, accessToken);
     setWallet(keypair);
+    setRestoring(false);
     setUser(signedIn);
     // Register for push and persist the token so signOut can unregister
     const pushToken = await registerForPush(api).catch(() => null);
@@ -104,8 +143,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [api, clearSession]);
 
   const value = useMemo(
-    () => ({ api, user, wallet, ready, signIn, signOut, refreshUser }),
-    [api, user, wallet, ready, signIn, signOut, refreshUser],
+    () => ({ api, user, wallet, ready, restoring, signIn, signOut, refreshUser }),
+    [api, user, wallet, ready, restoring, signIn, signOut, refreshUser],
   );
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
