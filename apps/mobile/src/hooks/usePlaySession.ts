@@ -54,6 +54,12 @@ export function usePlaySession(sessionId: string | undefined, pollMs = 2000) {
         // A new round clears the lock; the server's flag covers a refresh
         // where the round has not advanced yet.
         setAnswered(next.answered === true);
+      } else if (next.status === 'cancelled') {
+        // Terminal: drop stale round state so nothing keeps rendering.
+        lastRound.current = null;
+        setLyric(null);
+        setOutcome(null);
+        setAnswered(false);
       } else if (next.status !== 'active') {
         setAnswered(false);
       } else {

@@ -38,6 +38,16 @@ export default function Play() {
     }
   }
 
+  if (session?.status === 'cancelled') {
+    return (
+      <Screen>
+        <Title>Room cancelled</Title>
+        <Body muted>This room was cancelled. Head back to the rooms list to join another.</Body>
+        <Button label="Back to rooms" onPress={() => router.replace('/rooms')} />
+      </Screen>
+    );
+  }
+
   if (session?.mode === 'room' && session.status === 'waiting') {
     const isHost = session.playerIds[0] === user?.id;
     return (
