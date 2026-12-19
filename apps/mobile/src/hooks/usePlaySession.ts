@@ -30,6 +30,21 @@ export function usePlaySession(sessionId: string | undefined, pollMs = 2000) {
   const requestSeq = useRef(0);
   const appliedSeq = useRef(0);
 
+  // Session-scoped state must not leak across sessions: switching from A to B
+  // would otherwise compare B's scores against A's and skip B's first lyric
+  // because `lastRound` already equals 1.
+  useEffect(() => {
+    requestSeq.current += 1;
+    appliedSeq.current = requestSeq.current;
+    lastRound.current = null;
+    lastScores.current = null;
+    setSession(null);
+    setLyric(null);
+    setOutcome(null);
+    setStreak(0);
+    setError(null);
+  }, [sessionId]);
+
   const refresh = useCallback(async () => {
     if (!sessionId || !isOnline()) return;
     const seq = ++requestSeq.current;
@@ -42,6 +57,7 @@ export function usePlaySession(sessionId: string | undefined, pollMs = 2000) {
       }
       lastScores.current = next.scores;
       setSession(next);
+      setStreak(next.currentStreak?.[user?.id ?? ''] ?? 0);
       if (next.status === 'active' && next.currentRound !== lastRound.current) {
         const nextLyric = await api.game.lyric(sessionId);
         if (seq < appliedSeq.current) return;
