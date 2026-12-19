@@ -106,6 +106,12 @@ export interface Notification {
 /** GET /notifications is an array today; #108 will add cursor pagination. */
 export type NotificationPage = Notification[] | { items: Notification[]; nextCursor: string | null };
 
+/** GET /game/history/page: a keyset page of past matches. */
+export interface MatchHistoryPage {
+  items: GameSession[];
+  nextCursor: string | null;
+}
+
 export interface LeaderboardEntry {
   id?: string;
   userId?: string;
@@ -237,7 +243,17 @@ export function createApi(
       lyric: (id: string) => request<PublicLyric>('GET', `/game/sessions/${id}/lyric`),
       guess: (sessionId: string, guess: string) =>
         request<GuessResult>('POST', '/game/guess', { sessionId, guess }),
-      history: () => request<GameSession[]>('GET', '/game/history'),
+      /**
+       * Keyset page of match history. Pass the previous page's `nextCursor` to
+       * continue; the cursor keeps paging stable while new matches finish.
+       */
+      history: (params?: { cursor?: string; limit?: number }) => {
+        const query = new URLSearchParams();
+        if (params?.cursor) query.set('cursor', params.cursor);
+        if (params?.limit) query.set('limit', String(params.limit));
+        const suffix = query.toString();
+        return request<MatchHistoryPage>('GET', `/game/history/page${suffix ? `?${suffix}` : ''}`);
+      },
     },
     daily: {
       today: () => request<DailyView>('GET', '/daily'),

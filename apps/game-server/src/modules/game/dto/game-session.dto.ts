@@ -98,3 +98,16 @@ export class MatchHistoryEntryDto extends GameSessionResponseDto {
   @ApiProperty({ description: "The caller's points.", example: 120 })
   score: number;
 }
+
+/** A keyset page of match history, as `GET /game/history/page` returns it. */
+export class MatchHistoryPageDto {
+  @ApiProperty({ type: [MatchHistoryEntryDto] })
+  items: MatchHistoryEntryDto[];
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: 'Pass as `cursor` for the next page; `null` on the last page.',
+  })
+  nextCursor: string | null;
+}

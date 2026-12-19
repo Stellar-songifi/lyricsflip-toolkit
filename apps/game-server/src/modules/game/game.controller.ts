@@ -4,7 +4,7 @@ import { GameService } from './game.service';
 import { CreateSessionDto } from './dto/create-session.dto';
 import { SubmitGuessDto } from './dto/submit-guess.dto';
 import { GameSessionResponseDto, OpenRoomResponseDto } from './dto/game-session.dto';
-import { GameSessionResponseDto, MatchHistoryEntryDto } from './dto/game-session.dto';
+import { GameSessionResponseDto, MatchHistoryEntryDto, MatchHistoryPageDto } from './dto/game-session.dto';
 import { HistoryQueryDto } from './dto/history-query.dto';
 import { GameMode } from './entities/game-session.entity';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -60,6 +60,16 @@ export class GameController {
   @ApiOkResponse({ type: [MatchHistoryEntryDto] })
   history(@CurrentUserId() userId: string, @Query() query: HistoryQueryDto) {
     return this.gameService.historyForUser(userId, query);
+  }
+
+  /**
+   * Keyset-paged match history: `{ items, nextCursor }`. Stable while new
+   * sessions finish, unlike the offset `page` on `GET /game/history`.
+   */
+  @Get('history/page')
+  @ApiOkResponse({ type: MatchHistoryPageDto })
+  historyPage(@CurrentUserId() userId: string, @Query() query: HistoryQueryDto) {
+    return this.gameService.historyPageForUser(userId, query);
   }
 
   @Get('sessions/:id')

@@ -87,16 +87,19 @@ describe('leaderboard screen', () => {
 
 describe('match history screen', () => {
   it('lists past matches and opens the results screen', async () => {
-    api.game.history.mockResolvedValue([
-      {
-        id: 's1',
-        mode: 'head_to_head',
-        status: 'finished',
-        playerIds: ['me', 'them'],
-        currentRound: 10,
-        scores: { me: 20, them: 5 },
-      },
-    ]);
+    api.game.history.mockResolvedValue({
+      items: [
+        {
+          id: 's1',
+          mode: 'head_to_head',
+          status: 'finished',
+          playerIds: ['me', 'them'],
+          currentRound: 10,
+          scores: { me: 20, them: 5 },
+        },
+      ],
+      nextCursor: null,
+    });
 
     renderScreen(<MatchHistory />);
     await waitFor(() =>
