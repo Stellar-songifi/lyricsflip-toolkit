@@ -1,7 +1,7 @@
 import { BadRequestException, Logger, UseFilters, UsePipes, ValidationPipe } from '@nestjs/common';
-import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
+import { OnEvent } from '@nestjs/event-emitter';
 import {
   ArgumentsHost,
   ConnectedSocket,
@@ -152,16 +152,25 @@ export class GameGateway implements OnGatewayConnection {
       pointsAwarded: result.pointsAwarded,
       waitingForOpponent,
     });
-    if (result.nextLyric) {
-      this.server.to(payload.sessionId).emit('lyric', result.nextLyric);
-    }
-    if (result.sessionStatus === 'finished') {
-      this.server.to(payload.sessionId).emit('sessionFinished', {
-        sessionId: payload.sessionId,
-        totalRounds: result.totalRounds,
-      });
-    }
     return result;
+  }
+
+  /**
+   * Round and finish transitions are broadcast from the committed service
+   * events, so a REST guess and a timer closure reach connected players the
+   * same way (issue #296). Scoped to the session's room only.
+   */
+  @OnEvent('round.advanced')
+  handleRoundAdvanced(payload: { sessionId: string; lyric: unknown }): void {
+    this.server?.to(payload.sessionId).emit('lyric', payload.lyric);
+  }
+
+  @OnEvent('game.session.finished')
+  handleSessionFinished(payload: { sessionId: string; totalRounds?: number }): void {
+    this.server?.to(payload.sessionId).emit('sessionFinished', {
+      sessionId: payload.sessionId,
+      totalRounds: payload.totalRounds,
+    });
   }
 
   @SubscribeMessage('getSession')
