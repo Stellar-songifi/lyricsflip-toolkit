@@ -67,7 +67,37 @@ export interface SessionFinishedEvent {
 }
 
 /** Most rooms one discovery request returns. */
-const OPEN_ROOMS_LIMIT = 50;
+export const OPEN_ROOMS_DEFAULT_LIMIT = 50;
+export const OPEN_ROOMS_MAX_LIMIT = 100;
+
+/** Opaque continuation token for room discovery: `createdAt|id`. */
+export interface OpenRoomsCursor {
+  createdAt: Date;
+  id: string;
+}
+
+export function encodeOpenRoomsCursor(cursor: OpenRoomsCursor): string {
+  return `${cursor.createdAt.toISOString()}|${cursor.id}`;
+}
+
+export function decodeOpenRoomsCursor(raw: string): OpenRoomsCursor {
+  const separator = raw.lastIndexOf('|');
+  if (separator <= 0) {
+    throw new BadRequestException('Invalid cursor');
+  }
+  const createdAt = new Date(raw.slice(0, separator));
+  const id = raw.slice(separator + 1);
+  if (Number.isNaN(createdAt.getTime()) || !id) {
+    throw new BadRequestException('Invalid cursor');
+  }
+  return { createdAt, id };
+}
+
+/** One page of open rooms plus the cursor for the next page, if any. */
+export interface OpenRoomsPage {
+  rooms: OpenRoom[];
+  nextCursor: string | null;
+}
 
 /** A room waiting in its lobby with a free seat. */
 export interface OpenRoom {
@@ -77,6 +107,8 @@ export interface OpenRoom {
   playerCount: number;
   maxPlayers: number;
   createdAt: Date;
+  /** When an empty lobby is closed if nobody joins (issue #298). */
+  expiresAt: Date;
 }
 export type MatchResult = 'win' | 'loss' | 'draw' | 'completed' | 'cancelled';
 
@@ -279,6 +311,9 @@ export class GameService {
         if (session.status !== GameSessionStatus.WAITING) {
           throw new BadRequestException('This room has already started');
         }
+        if (this.isLobbyExpired(session)) {
+          throw new BadRequestException('This room has expired');
+        }
         if (session.playerIds.length >= (session.maxPlayers ?? DEFAULT_ROOM_MAX_PLAYERS)) {
           throw new BadRequestException('This room is full');
         }
@@ -310,33 +345,75 @@ export class GameService {
     });
   }
 
-  /** Rooms still in their lobby with a free seat, newest first. */
-  async listOpenRooms(): Promise<OpenRoom[]> {
-    const rooms = await this.sessionsRepository
+  /**
+   * Rooms still in their lobby with a free seat, newest first.
+   *
+   * The host's username is joined in the same statement (issue #297): the
+   * listing is one read regardless of how many rooms share a host, instead of
+   * one `users` lookup per room.
+   */
+  async listOpenRooms(
+    { cursor, limit = OPEN_ROOMS_DEFAULT_LIMIT }: { cursor?: string; limit?: number } = {},
+  ): Promise<OpenRoomsPage> {
+    const take = Math.min(Math.max(limit, 1), OPEN_ROOMS_MAX_LIMIT);
+    const query = this.sessionsRepository
       .createQueryBuilder('session')
+      .leftJoin('users', 'host', 'host.id = session.playerIds[1]')
+      .select('session.id', 'id')
+      .addSelect('session.playerIds[1]', 'hostUserId')
+      .addSelect('host.username', 'hostUsername')
+      .addSelect('cardinality(session.playerIds)::int', 'playerCount')
+      .addSelect('COALESCE(session.maxPlayers, :seats)::int', 'maxPlayers')
+      .addSelect('session.createdAt', 'createdAt')
       .where('session.mode = :mode', { mode: GameMode.ROOM })
       .andWhere('session.status = :status', { status: GameSessionStatus.WAITING })
       .andWhere('cardinality(session.playerIds) < COALESCE(session.maxPlayers, :seats)', {
         seats: DEFAULT_ROOM_MAX_PLAYERS,
       })
-      .orderBy('session.createdAt', 'DESC')
-      .take(OPEN_ROOMS_LIMIT)
-      .getMany();
+      // An empty lobby past its TTL is closed, so it never shows up here (#298).
+      .andWhere(
+        '(cardinality(session.playerIds) > 1 OR session.createdAt > :lobbyCutoff)',
+        { lobbyCutoff: this.lobbyCutoff() },
+      );
 
-    return Promise.all(
-      rooms.map(async (room) => {
-        const hostUserId = room.playerIds[0];
-        const host = await this.usersService.findById(hostUserId);
-        return {
-          id: room.id,
-          hostUserId,
-          hostUsername: host.username,
-          playerCount: room.playerIds.length,
-          maxPlayers: room.maxPlayers ?? DEFAULT_ROOM_MAX_PLAYERS,
-          createdAt: room.createdAt,
-        };
-      }),
-    );
+    if (cursor) {
+      const { createdAt, id } = decodeOpenRoomsCursor(cursor);
+      // Keyset pagination: `id` breaks ties so equal timestamps never repeat or skip.
+      query.andWhere('(session.createdAt, session.id) < (:cursorCreatedAt, :cursorId)', {
+        cursorCreatedAt: createdAt,
+        cursorId: id,
+      });
+    }
+
+    const rows = await query
+      .orderBy('session.createdAt', 'DESC')
+      .addOrderBy('session.id', 'DESC')
+      .limit(take + 1)
+      .getRawMany<{
+        id: string;
+        hostUserId: string;
+        hostUsername: string | null;
+        playerCount: number;
+        maxPlayers: number;
+        createdAt: Date;
+      }>();
+
+    const hasMore = rows.length > take;
+    const page = hasMore ? rows.slice(0, take) : rows;
+    const rooms = page.map((row) => ({
+      id: row.id,
+      hostUserId: row.hostUserId,
+      hostUsername: row.hostUsername ?? '',
+      playerCount: Number(row.playerCount),
+      maxPlayers: Number(row.maxPlayers),
+      createdAt: row.createdAt,
+      expiresAt: this.lobbyExpiresAt(row.createdAt),
+    }));
+    const last = page[page.length - 1];
+    const nextCursor =
+      hasMore && last ? encodeOpenRoomsCursor({ createdAt: last.createdAt, id: last.id }) : null;
+
+    return { rooms, nextCursor };
   }
 
   /**
@@ -350,6 +427,28 @@ export class GameService {
       { status: GameSessionStatus.ACTIVE, roundStartedAt: shownAt, currentLyricShownAt: shownAt },
     );
     return this.getSession(sessionId);
+  }
+
+  /**
+   * Closes empty waiting room lobbies older than the configured TTL (#298).
+   * Only rows still `waiting` with just the host seated are touched, so a room
+   * that started (or filled) before the sweep is left playable.
+   */
+  async closeExpiredLobbies(): Promise<number> {
+    const result = await this.primarySessions
+      .createQueryBuilder()
+      .update(GameSession)
+      .set({ status: GameSessionStatus.CANCELLED })
+      .where('mode = :mode', { mode: GameMode.ROOM })
+      .andWhere('status = :status', { status: GameSessionStatus.WAITING })
+      .andWhere('cardinality("playerIds") = 1')
+      .andWhere('"createdAt" <= :cutoff', { cutoff: this.lobbyCutoff() })
+      .execute();
+    const closed = result.affected ?? 0;
+    if (closed > 0) {
+      this.logger.log(`Closed ${closed} expired room lobby(ies)`);
+    }
+    return closed;
   }
 
   /** Cancels a session that hasn't started. A played session is left alone. */
