@@ -1,8 +1,10 @@
 import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { DataSource, QueryRunner } from 'typeorm';
-import { WagerService } from '@lyricsflip-toolkit/server';
+import { WagerService, WagerStatus } from '@lyricsflip-toolkit/server';
 import { GameService } from '../game/game.service';
 import { headToHeadResult } from '../game/match-result';
+import { MetricsService } from '../../metrics/metrics.service';
+import { settlementStage } from './settlement.listener';
 
 /**
  * Arbitrary key for the Postgres advisory lock that serialises settlement
@@ -45,7 +47,9 @@ interface AbandonedRow {
  * and for waiting sessions whose wager ended before play, which it cancels.
  *
  * Runs with a Postgres advisory lock to ensure only one instance sweeps at a time.
- * Every wager settled this way is counted and logged as a lost event.
+ * Every wager settled this way is counted and logged as a lost event, and is
+ * classified by `WagerStatus` into attempted, pending and confirmed work using
+ * the same semantics as the settlement listener.
  */
 @Injectable()
 export class SettlementSweeperService implements OnApplicationBootstrap, OnModuleDestroy {
@@ -53,6 +57,9 @@ export class SettlementSweeperService implements OnApplicationBootstrap, OnModul
   private timer: NodeJS.Timeout | null = null;
   private running: Promise<number> | null = null;
   private totalSettledCount = 0;
+  private totalAttemptedCount = 0;
+  private totalPendingCount = 0;
+  private totalConfirmedCount = 0;
   private totalCancelledCount = 0;
   /** Where the previous pass stopped, so the next one resumes after it. */
   private cursor: SweepCursor | null = null;
@@ -65,11 +72,27 @@ export class SettlementSweeperService implements OnApplicationBootstrap, OnModul
     private readonly wagers: WagerService,
     private readonly dataSource: DataSource,
     private readonly games: GameService,
+    private readonly metrics?: MetricsService,
   ) {}
 
   /** Total number of wagers recovered and settled by this sweeper instance. */
   get settledCount(): number {
     return this.totalSettledCount;
+  }
+
+  /** Wagers the sweeper submitted a settlement for, whatever came of it. */
+  get attemptedCount(): number {
+    return this.totalAttemptedCount;
+  }
+
+  /** Wagers whose settlement was submitted but is not confirmed yet. */
+  get pendingCount(): number {
+    return this.totalPendingCount;
+  }
+
+  /** Wagers whose settlement is confirmed on chain (won or refunded). */
+  get confirmedCount(): number {
+    return this.totalConfirmedCount;
   }
 
   /** Total number of waiting sessions cancelled by this sweeper instance. */
@@ -280,6 +303,27 @@ export class SettlementSweeperService implements OnApplicationBootstrap, OnModul
     }
   }
 
+  /**
+   * Counts a returned wager by how far its settlement got, using the same
+   * semantics as the listener: every returned wager is an attempt, only a
+   * confirmed one is a confirmation, and a still-settling one stays visible
+   * as pending work.
+   */
+  private recordStage(status: WagerStatus): void {
+    const stage = settlementStage(status);
+    if (!stage) return;
+    this.totalAttemptedCount++;
+    if (stage === 'pending') this.totalPendingCount++;
+    if (stage === 'confirmed') this.totalConfirmedCount++;
+    this.metrics?.observeSettlementStage(stage);
+  }
+
+  /** Counts a settlement that threw: an attempt, never a confirmation. */
+  private recordFailedAttempt(): void {
+    this.totalAttemptedCount++;
+    this.metrics?.observeSettlementStage('attempted');
+  }
+
   private async settleRow(row: StuckRow): Promise<boolean> {
     try {
       let playerIds: string[] = [];
@@ -308,15 +352,19 @@ export class SettlementSweeperService implements OnApplicationBootstrap, OnModul
       const wager = await this.wagers.settleMatch(row.id, result);
       if (wager) {
         this.totalSettledCount++;
+        this.recordStage(wager.status);
         this.failedUntil.delete(row.id);
         this.logger.warn(
           `Settlement sweeper settled stuck wager ${wager.id} for finished session ${row.id} ` +
-            `(lost event detected; total settled: ${this.totalSettledCount})`,
+            `(lost event detected; total settled: ${this.totalSettledCount}, ` +
+            `attempted: ${this.totalAttemptedCount}, pending: ${this.totalPendingCount}, ` +
+            `confirmed: ${this.totalConfirmedCount})`,
         );
         return true;
       }
       return false;
     } catch (err) {
+      this.recordFailedAttempt();
       this.failedUntil.set(row.id, Date.now() + SETTLEMENT_SWEEPER_FAILURE_BACKOFF_MS);
       this.logger.error(
         `Settlement sweeper failed to settle match for session ${row.id}`,
