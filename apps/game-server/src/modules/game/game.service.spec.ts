@@ -83,10 +83,10 @@ function setup(roundsPerSession: number, roundSeconds = 20, requestId?: string) 
   const users = createMockUsers();
   const events = { emit: jest.fn() };
   const config = {
-    get: jest.fn((key: string) => (key === 'soloXpCap' ? 1000 : roundsPerSession)),
     get: jest.fn((key: string) => {
       if (key === 'roundsPerSession') return roundsPerSession;
       if (key === 'roundSeconds') return roundSeconds;
+      if (key === 'soloXpCap') return 1000;
       return undefined;
     }),
   };
@@ -614,6 +614,9 @@ describe('GameService speed bonus (issue #93)', () => {
     const result = await service.submitGuess(session.id, 'host', 'Thrift Shop');
 
     expect(result.pointsAwarded).toBe(150);
+  });
+});
+
 describe('GameService room lobby (#89)', () => {
   it('waits in the lobby, with no card shown, until the host starts it', async () => {
     const { service } = setup(5);
@@ -657,6 +660,9 @@ describe('GameService room lobby (#89)', () => {
     await expect(service.createSession('host', GameMode.SOLO, { maxPlayers: 4 })).rejects.toThrow(
       /only applies to rooms/,
     );
+  });
+});
+
 describe('GameService gamesPlayed (issue #97)', () => {
   it('counts a finished session once, not once per guess', async () => {
     const { service, users } = setup(3);
@@ -713,6 +719,9 @@ describe('GameService match history (issue #96)', () => {
       ['cancelled', 0],
     ]);
     expect(repo.find).toHaveBeenCalledWith(expect.objectContaining({ skip: 10, take: 5 }));
+  });
+});
+
 describe('GameService solo XP cap (issue #99)', () => {
   function setupWithCap(soloXpCap: number) {
     const repo = createMockSessionsRepo();
