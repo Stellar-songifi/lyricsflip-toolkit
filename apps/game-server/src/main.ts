@@ -36,6 +36,9 @@ export function buildOpenApiDocument(app: INestApplication) {
     .build();
 
   return SwaggerModule.createDocument(app, swaggerConfig);
+}
+
+/**
  * Socket.IO adapter that applies the same CORS policy as the HTTP API.
  *
  * Native app clients send no `Origin` header, so those handshakes are allowed.
