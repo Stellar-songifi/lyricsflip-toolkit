@@ -57,30 +57,50 @@ function normalize(value: string): string {
     .trim();
 }
 
-/** Classic edit distance on code points — small strings only (song titles / artist names). */
-function levenshtein(left: string, right: string): number {
+/**
+ * Classic edit distance on code points, bounded by `maxDistance`. Returns a
+ * value greater than `maxDistance` when the true distance exceeds it. Uses two
+ * rolling rows, so memory is O(min(a, b)) rather than a full matrix.
+ */
+function levenshtein(left: string, right: string, maxDistance: number): number {
   const a = Array.from(left);
   const b = Array.from(right);
-  const rows = a.length + 1;
-  const cols = b.length + 1;
-  const dp: number[][] = Array.from({ length: rows }, () => new Array(cols).fill(0));
 
-  for (let i = 0; i < rows; i++) dp[i][0] = i;
-  for (let j = 0; j < cols; j++) dp[0][j] = j;
-
-  for (let i = 1; i < rows; i++) {
-    for (let j = 1; j < cols; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
-    }
+  // Length difference alone makes the threshold impossible.
+  if (Math.abs(a.length - b.length) > maxDistance) {
+    return maxDistance + 1;
   }
 
-  return dp[rows - 1][cols - 1];
+  // Keep the shorter string on the row axis to minimise allocation.
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  const cols = long.length + 1;
+  let prev = new Array<number>(cols);
+  let curr = new Array<number>(cols);
+
+  for (let j = 0; j < cols; j++) prev[j] = j;
+
+  for (let i = 1; i <= short.length; i++) {
+    curr[0] = i;
+    let rowMin = curr[0];
+    for (let j = 1; j < cols; j++) {
+      const cost = short[i - 1] === long[j - 1] ? 0 : 1;
+      const value = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      curr[j] = value;
+      if (value < rowMin) rowMin = value;
+    }
+    // Every later row is at least this far from the target row.
+    if (rowMin > maxDistance) {
+      return maxDistance + 1;
+    }
+    [prev, curr] = [curr, prev];
+  }
+
+  return prev[cols - 1];
 }
 
 function isNearMiss(guess: string, target: string): boolean {
   const allowedDistance = Math.ceil(Array.from(target).length * PARTIAL_MATCH_RATIO);
-  return levenshtein(guess, target) <= allowedDistance;
+  return levenshtein(guess, target, allowedDistance) <= allowedDistance;
 }
 
 export interface MatchOptions {
