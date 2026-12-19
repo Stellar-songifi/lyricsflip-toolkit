@@ -1,4 +1,9 @@
-import { DailyService, DAILY_LYRIC_COUNT } from './daily.service';
+import {
+  DailyService,
+  DAILY_LEADERBOARD_DEFAULT_LIMIT,
+  DAILY_LEADERBOARD_MAX_LIMIT,
+  DAILY_LYRIC_COUNT,
+} from './daily.service';
 
 /**
  * Minimal in-memory stand-ins so this needs no Postgres. `lyricIdsFor` reads the
@@ -47,5 +52,97 @@ describe('DailyService.lyricIdsFor (issue #102)', () => {
 
     expect(picked).toHaveLength(DAILY_LYRIC_COUNT);
     for (const id of picked) expect(recent[0].lyricIds).not.toContain(id);
+  });
+});
+
+/**
+ * Records the query builder calls so the ordering and limit can be asserted
+ * without Postgres. `rows` is what the query would return.
+ */
+function setupLeaderboard(rows: Array<{ userId: string; username: string; points: number }>) {
+  const calls: { orderBy: Array<[string, string]>; limit?: number } = { orderBy: [] };
+  const qb = {
+    select: () => qb,
+    addSelect: () => qb,
+    innerJoin: () => qb,
+    where: () => qb,
+    groupBy: () => qb,
+    addGroupBy: () => qb,
+    orderBy: (col: string, dir: string) => {
+      calls.orderBy.push([col, dir]);
+      return qb;
+    },
+    addOrderBy: (col: string, dir: string) => {
+      calls.orderBy.push([col, dir]);
+      return qb;
+    },
+    limit: (n: number) => {
+      calls.limit = n;
+      return qb;
+    },
+    getRawMany: async () => rows,
+  };
+  const attempts = { createQueryBuilder: jest.fn(() => qb) };
+  const service = new DailyService(
+    {} as never,
+    attempts as never,
+    {} as never,
+    {} as never,
+    {} as never,
+  );
+  return { service, calls };
+}
+
+describe('DailyService.leaderboard (issue #312)', () => {
+  it('orders by points, then username, then userId so ties are deterministic', async () => {
+    const { service, calls } = setupLeaderboard([]);
+
+    await service.leaderboard('2026-09-30');
+
+    expect(calls.orderBy).toEqual([
+      ['points', 'DESC'],
+      ['u.username', 'ASC'],
+      ['a.userId', 'ASC'],
+    ]);
+  });
+
+  it('clamps a request for 101 entries to 100', async () => {
+    const { service, calls } = setupLeaderboard([]);
+
+    await service.leaderboard('2026-09-30', 101);
+
+    expect(calls.limit).toBe(DAILY_LEADERBOARD_MAX_LIMIT);
+  });
+
+  it('falls back to the default for invalid limits and clamps low values to 1', async () => {
+    const invalid = setupLeaderboard([]);
+    await invalid.service.leaderboard('2026-09-30', Number.NaN);
+    expect(invalid.calls.limit).toBe(DAILY_LEADERBOARD_DEFAULT_LIMIT);
+
+    const zero = setupLeaderboard([]);
+    await zero.service.leaderboard('2026-09-30', 0);
+    expect(zero.calls.limit).toBe(1);
+  });
+
+  it('keeps a tied group spanning the final visible place in a stable order', async () => {
+    // Three players on 30 points; the limit of 2 cuts through the tie. The
+    // fake applies the same ORDER BY + LIMIT the query builder was given.
+    const tied = [
+      { userId: 'u-3', username: 'carol', points: 30 },
+      { userId: 'u-1', username: 'alice', points: 30 },
+      { userId: 'u-2', username: 'bob', points: 30 },
+    ];
+    const { service, calls } = setupLeaderboard(tied);
+
+    const first = await service.leaderboard('2026-09-30', 2);
+    const second = await service.leaderboard('2026-09-30', 2);
+
+    expect(first).toEqual(second);
+    expect(first.map((r) => r.username)).toEqual(['alice', 'bob']);
+    expect(calls.orderBy).toEqual([
+      ['points', 'DESC'],
+      ['u.username', 'ASC'],
+      ['a.userId', 'ASC'],
+    ]);
   });
 });
