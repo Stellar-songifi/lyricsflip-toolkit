@@ -7,6 +7,7 @@ import { GameService } from '../src/modules/game/game.service';
 import { Difficulty, Lyric } from '../src/modules/lyrics/entities/lyric.entity';
 import { LyricsService } from '../src/modules/lyrics/lyrics.service';
 import { PlayerLevel, User } from '../src/modules/users/entities/user.entity';
+import { XpEvent } from '../src/modules/users/entities/xp-event.entity';
 import { UsersService } from '../src/modules/users/users.service';
 
 /**
@@ -37,7 +38,7 @@ describe('player data queries (e2e)', () => {
       ...connection,
       username: process.env.DB_USERNAME,
       database,
-      entities: [User, Lyric, GameSession],
+      entities: [User, XpEvent, Lyric, GameSession],
       migrations: [__dirname + '/../src/database/migrations/*.ts', ...PVP_MIGRATIONS],
     }).initialize();
     await db.runMigrations();

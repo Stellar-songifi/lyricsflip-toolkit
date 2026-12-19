@@ -113,6 +113,8 @@ export interface LeaderboardEntry {
   level?: string;
   xp?: number;
   points?: number;
+  /** XP earned in the current UTC week (weekly board only). */
+  xpThisWeek?: number;
 }
 
 export class ApiError extends Error {
@@ -219,6 +221,8 @@ export function createApi(
       me: () => request<User>('GET', '/users/me'),
       rename: (username: string) => request<User>('PATCH', '/users/me', { username }),
       leaderboard: () => request<LeaderboardEntry[]>('GET', '/users/leaderboard'),
+      /** Weekly board: XP earned since Monday 00:00 UTC. */
+      weeklyLeaderboard: () => request<LeaderboardEntry[]>('GET', '/users/leaderboard/weekly'),
     },
     game: {
       create: (mode: 'solo' | 'room') => request<GameSession>('POST', '/game/sessions', { mode }),
