@@ -90,6 +90,21 @@ describe('PvpEscrowClient', () => {
       );
       expect(() => client.assertIsClaimRefund(tx, potId, player)).toThrow(/exactly one operation/);
     });
+
+    it('round-trips the claim built by buildClaimRefund', async () => {
+      const built = envelope((b) => b.addOperation(claimCall()));
+      const buildInvocation = jest.spyOn(rpc, 'buildInvocation').mockResolvedValue(built);
+      const tx = await client.buildClaimRefund(potId, player);
+      expect(buildInvocation).toHaveBeenCalledWith(
+        player,
+        CONTRACT,
+        'claim_refund',
+        [potIdToScVal(potId), addressToScVal(player)],
+        undefined,
+      );
+      expect(() => client.assertIsClaimRefund(tx, potId, player)).not.toThrow();
+      expect(() => client.assertIsClaimRefund(tx, randomUUID(), player)).toThrow(InvalidStakeEnvelopeError);
+    });
   });
 
   describe('potIdToScVal', () => {
