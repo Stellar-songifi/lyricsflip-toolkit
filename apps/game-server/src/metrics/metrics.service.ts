@@ -9,6 +9,8 @@ import {
 } from '../modules/game/entities/game-session.entity';
 
 export type SettlementOutcome = 'won' | 'refunded' | 'failed';
+/** How far a settlement attempt got: submitted, still in flight, or confirmed. */
+export type SettlementStage = 'attempted' | 'pending' | 'confirmed';
 export type ReconcileSweepOutcome = 'success' | 'failed' | 'skipped';
 
 @Injectable()
@@ -21,6 +23,7 @@ export class MetricsService {
   private readonly activeGameSessions: Gauge<'mode'>;
   private readonly settlements: Counter<'outcome'>;
   private readonly settlementDuration: Histogram<'outcome'>;
+  private readonly settlementStages: Counter<'stage'>;
   private readonly reconcileSweeps: Counter<'outcome'>;
   private readonly reconcileSweepDuration: Histogram<'outcome'>;
   private readonly reconcileAttemptsExhausted: Counter;
@@ -63,6 +66,12 @@ export class MetricsService {
       help: 'Settlement attempt latency in seconds.',
       labelNames: ['outcome'],
       buckets: [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30],
+      registers: [this.registry],
+    });
+    this.settlementStages = new Counter({
+      name: 'lyricsflip_settlement_stage_total',
+      help: 'Settlement work by stage: attempted, still pending, or confirmed on chain.',
+      labelNames: ['stage'],
       registers: [this.registry],
     });
     this.reconcileSweeps = new Counter({
@@ -109,6 +118,10 @@ export class MetricsService {
   observeSettlement(outcome: SettlementOutcome, durationSeconds: number): void {
     this.settlements.inc({ outcome });
     this.settlementDuration.observe({ outcome }, durationSeconds);
+  }
+
+  observeSettlementStage(stage: SettlementStage): void {
+    this.settlementStages.inc({ stage });
   }
 
   observeReconcileSweep(outcome: ReconcileSweepOutcome, durationSeconds: number): void {

@@ -4,7 +4,11 @@ import { PvpEvent, WagerService, WagerStatus } from '@lyricsflip-toolkit/server'
 import { GameMode } from '../game/entities/game-session.entity';
 import { GameService, SessionFinishedEvent } from '../game/game.service';
 import { headToHeadResult } from '../game/match-result';
-import { MetricsService, SettlementOutcome } from '../../metrics/metrics.service';
+import {
+  MetricsService,
+  SettlementOutcome,
+  SettlementStage,
+} from '../../metrics/metrics.service';
 
 /**
  * Connects LyricsFlip matches to the toolkit's wagers. A wager's `matchId`
@@ -38,6 +42,8 @@ export class SettlementListener {
       if (wager) {
         const outcome = settlementOutcome(wager.status);
         if (outcome) this.recordSettlement(outcome, startedAt);
+        const stage = settlementStage(wager.status);
+        if (stage) this.metrics.observeSettlementStage(stage);
         this.logger.log(`Session ${event.sessionId} settled: wager ${wager.id} is ${wager.status}`);
         this.logger.log({
           message: 'Session settlement completed',
@@ -85,7 +91,26 @@ export class SettlementListener {
   }
 }
 
-function settlementOutcome(status: WagerStatus): SettlementOutcome | null {
+/**
+ * How far a returned wager got. A wager that is still `settling` was submitted
+ * but not confirmed, so it counts as an attempt and as pending work, never as
+ * a confirmation.
+ */
+export function settlementStage(status: WagerStatus): SettlementStage | null {
+  switch (status) {
+    case WagerStatus.SETTLING:
+      return 'pending';
+    case WagerStatus.WON:
+    case WagerStatus.REFUNDED:
+      return 'confirmed';
+    case WagerStatus.FAILED:
+      return 'attempted';
+    default:
+      return null;
+  }
+}
+
+export function settlementOutcome(status: WagerStatus): SettlementOutcome | null {
   switch (status) {
     case WagerStatus.WON:
       return 'won';
