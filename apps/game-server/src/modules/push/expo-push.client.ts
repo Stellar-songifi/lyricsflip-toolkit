@@ -152,6 +152,7 @@ export class ExpoPushTransport extends PushTransport {
 export class RecordingPushTransport extends PushTransport {
   readonly sent: PushMessage[] = [];
 
+  /** Recording mode never polls Expo: receipts are reported as delivered. */
   async getReceipts(receiptIds: string[]): Promise<Array<{ id: string; status: string; details?: { error?: string } }>> {
     return receiptIds.map((id) => ({ id, status: 'ok' }));
   }

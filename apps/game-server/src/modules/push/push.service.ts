@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { PushMessage, PushTransport } from './expo-push.client';
@@ -8,14 +8,30 @@ import { PushToken } from './push-token.entity';
 const EXPO_TOKEN = /^Expo(nent)?PushToken\[[A-Za-z0-9_-]+\]$/;
 
 @Injectable()
-export class PushService {
+export class PushService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(PushService.name);
+  private timer: NodeJS.Timeout | null = null;
+  private running: Promise<void> | null = null;
 
   constructor(
     @InjectRepository(PushToken) private readonly tokens: Repository<PushToken>,
     private readonly transport: PushTransport,
     @InjectRepository(PushReceipt) private readonly receipts?: Repository<PushReceipt>,
   ) {}
+
+  onApplicationBootstrap(): void {
+    if (process.env.PUSH_RECEIPT_SWEEP_ENABLED === 'false') return;
+    const intervalSeconds = Number(process.env.PUSH_RECEIPT_SWEEP_INTERVAL_SECONDS ?? 60);
+    const intervalMs = Math.max(1, intervalSeconds) * 1000;
+    this.timer = setInterval(() => void this.sweepReceipts(), intervalMs);
+    this.timer.unref();
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    await this.running;
+  }
 
   static isExpoToken(token: string): boolean {
     return EXPO_TOKEN.test(token);
@@ -66,8 +82,19 @@ export class PushService {
     }
   }
 
-  /** Fetches pending receipts and prunes tokens reported dead. */
-  async sweepReceipts(): Promise<void> {
+  /**
+   * Fetches pending receipts and prunes tokens reported dead. Overlapping
+   * calls share the in-flight pass so only one fetch is made.
+   */
+  sweepReceipts(): Promise<void> {
+    if (this.running) return this.running;
+    this.running = this.sweepOnce().finally(() => {
+      this.running = null;
+    });
+    return this.running;
+  }
+
+  private async sweepOnce(): Promise<void> {
     if (!this.receipts) return;
     const pending = await this.receipts.find();
     if (pending.length === 0) return;
