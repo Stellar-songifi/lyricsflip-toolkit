@@ -179,6 +179,37 @@ export class GameService {
   private readonly primarySessions: Repository<GameSession>;
 
   /**
+   * Warns at boot when the lyric pool is smaller than a default session, so a
+   * fresh install with a handful of seeded lyrics is visible in the logs
+   * before a game crashes mid-round (issue #37).
+   */
+  async onModuleInit(): Promise<void> {
+    const roundsPerSession = this.configService.get('roundsPerSession', { infer: true });
+    const available = await this.lyricsService.count();
+    if (available < roundsPerSession) {
+      this.logger.warn(
+        `Lyric pool has ${available} lyrics but ROUNDS_PER_SESSION is ${roundsPerSession}; ` +
+          'sessions may finish early or be refused.',
+      );
+    }
+  }
+
+  /**
+   * Active lyric counts grouped by genre and decade, plus the round count a
+   * default session needs, so the setup UI can grey out combinations that
+   * session creation would refuse (issue #306).
+   */
+  async lyricAvailability(): Promise<{
+    byGenre: Record<string, number>;
+    byDecade: Record<number, number>;
+    requiredRounds: number;
+  }> {
+    const availability = await this.lyricsService.availability();
+    const requiredRounds: number = this.configService.get('roundsPerSession', { infer: true });
+    return { ...availability, requiredRounds };
+  }
+
+  /**
    * Starts a session. With `waitForStakes`, it stays `waiting` until
    * {@link activate} is called, so a staked match can't be played before
    * both stakes are confirmed. A room always starts `waiting`: it is a lobby

@@ -47,6 +47,13 @@ export interface GameSession {
   roundEndsAt?: number | null;
 }
 
+/** Active lyric counts by genre and decade, plus the rounds a session needs. */
+export interface LyricAvailability {
+  byGenre: Record<string, number>;
+  byDecade: Record<number, number>;
+  requiredRounds: number;
+}
+
 export interface Challenge {
   code: string;
   status: 'pending' | 'accepted' | 'expired';
@@ -254,7 +261,10 @@ export function createApi(
       weeklyLeaderboard: () => request<LeaderboardEntry[]>('GET', '/users/leaderboard/weekly'),
     },
     game: {
-      create: (mode: 'solo' | 'room') => request<GameSession>('POST', '/game/sessions', { mode }),
+      create: (mode: 'solo' | 'room', filters?: { genre?: string; decade?: number }) =>
+        request<GameSession>('POST', '/game/sessions', { mode, ...filters }),
+      /** Active lyric counts by genre and decade for the setup UI. */
+      availability: () => request<LyricAvailability>('GET', '/game/lyrics/availability'),
       join: (id: string) => request<GameSession>('POST', `/game/sessions/${id}/join`),
       /** Rooms in their lobby with a free seat, one cursor-paged page at a time. */
       rooms: (cursor?: string) =>

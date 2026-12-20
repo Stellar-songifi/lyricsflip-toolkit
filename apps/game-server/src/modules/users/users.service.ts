@@ -123,13 +123,24 @@ export class UsersService {
       .getRawMany();
   }
 
-  async updateDailyStreak(userId: string, newStreak: number, date: string): Promise<void> {
-    const user = await this.findById(userId);
-    const longestDailyStreak = Math.max(user.longestDailyStreak, newStreak);
-    await this.usersRepository.update(
-      { id: userId },
-      { dailyStreak: newStreak, longestDailyStreak, lastDailyCompletedDate: date },
-    );
+  /**
+   * Runs `work` in a transaction holding a row lock on the user, so concurrent
+   * streak updates for the same player serialize instead of racing.
+   */
+  async withLockedUser<T>(
+    userId: string,
+    work: (manager: EntityManager, user: User) => Promise<T>,
+  ): Promise<T> {
+    return this.usersRepository.manager.transaction(async (manager) => {
+      const user = await manager.findOne(User, {
+        where: { id: userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!user) {
+        throw new NotFoundException(`User ${userId} not found`);
+      }
+      return work(manager, user);
+    });
   }
 
   /** Awards XP/score for a guess and recomputes the player's level. */
@@ -145,8 +156,9 @@ export class UsersService {
     xpGained: number,
     wasCorrect: boolean,
     sourceOrManager: string | EntityManager = 'guess',
+    eventSource = 'guess',
   ): Promise<User> {
-    const source = typeof sourceOrManager === 'string' ? sourceOrManager : 'guess';
+    const source = typeof sourceOrManager === 'string' ? sourceOrManager : eventSource;
     const manager = typeof sourceOrManager === 'string' ? undefined : sourceOrManager;
     const run = async (m: EntityManager): Promise<User> => {
       await m
