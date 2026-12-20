@@ -50,9 +50,15 @@ const WASM_PATH: &str = concat!(
 );
 
 /// Compiler version the baseline was recorded with.
-const RUSTC_VERSION: &str = env!("RUSTC_VERSION");
+const RUSTC_VERSION: &str = match option_env!("RUSTC_VERSION") {
+    Some(version) => version,
+    None => "unknown",
+};
 /// `soroban-sdk` version the baseline was recorded with.
-const SOROBAN_SDK_VERSION: &str = env!("SOROBAN_SDK_VERSION");
+const SOROBAN_SDK_VERSION: &str = match option_env!("SOROBAN_SDK_VERSION") {
+    Some(version) => version,
+    None => "unknown",
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Cost {
@@ -146,6 +152,7 @@ fn measure() -> BTreeMap<&'static str, Cost> {
     // Fee-enabled resolution: the winner payout is split with the fee recipient.
     let f = fixture();
     let fee_recipient = Address::generate(&f.env);
+    f.escrow.set_fee(&100, &Some(fee_recipient));
     f.escrow.open_pot(
         &f.session_id,
         &f.player_a,
@@ -156,8 +163,7 @@ fn measure() -> BTreeMap<&'static str, Cost> {
     );
     f.escrow.stake(&f.session_id, &f.player_a);
     f.escrow.stake(&f.session_id, &f.player_b);
-    f.escrow
-        .resolve_with_fee(&f.session_id, &f.player_a, &fee_recipient, &100);
+    f.escrow.resolve(&f.session_id, &f.player_a);
     costs.insert("resolve_with_fee", last(&f.env));
     assert_eq!(f.escrow.get_pot(&f.session_id).status, PotStatus::Resolved);
 

@@ -1,6 +1,6 @@
 import { Account, Asset, Contract, Keypair, Networks, Operation, TransactionBuilder, scValToNative, xdr } from '@stellar/stellar-sdk';
 import { randomUUID } from 'crypto';
-import { InvalidStakeEnvelopeError, PvpEscrowClient, addressToScVal, isContractError, potIdToScVal } from './pvp-escrow-client';
+import { InvalidStakeEnvelopeError, PvpEscrowClient, PvpEscrowError, addressToScVal, isContractError, potIdToScVal } from './pvp-escrow-client';
 import { SimulationError, SorobanRpc } from './soroban-rpc';
 
 const CONTRACT = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
@@ -144,6 +144,13 @@ describe('PvpEscrowClient', () => {
       new SimulationError('get_pot', CONTRACT, message, events);
     const logger = { warn: jest.fn() };
     beforeEach(() => logger.warn.mockClear());
+
+    it('maps the deadline overflow contract error to code 22', () => {
+      expect(PvpEscrowError.DeadlineOverflow).toBe(22);
+      const err = failure('HostError', [contractError(PvpEscrowError.DeadlineOverflow)]);
+      expect(isContractError(err, PvpEscrowError.DeadlineOverflow, logger)).toBe(true);
+      expect(isContractError(err, PvpEscrowError.InvalidTimeout, logger)).toBe(false);
+    });
 
     it('reads the code from the diagnostic events, whatever the message says', () => {
       const err = failure('reworded beyond recognition', [contractError(5)]);
