@@ -3,7 +3,11 @@ import {
   PvpEscrowClient,
   SorobanRpc,
   addressToScVal,
+  derivePotView,
+  potViewForPlayer,
   type OnChainPot,
+  type PlayerPotView,
+  type PotView,
   type Submission,
 } from '@lyricsflip-toolkit/sdk';
 import type { Api } from './api';
@@ -85,6 +89,8 @@ export interface PotSnapshot {
   pot: OnChainPot | null;
   pastDeadline: boolean;
   latestLedger: number | null;
+  /** Derived per-player view; `null` until the pot and ledger are both known. */
+  view: PotView | null;
 }
 
 /** Reads a pot and whether its deadline has passed, in a single RPC context. */
@@ -98,7 +104,13 @@ export async function getPotSnapshot(api: Api, potId: string): Promise<PotSnapsh
     latestLedger = null;
   }
   const pastDeadline = pot !== null && latestLedger !== null && isPotPastDeadline(pot, latestLedger);
-  return { pot, pastDeadline, latestLedger };
+  const view = pot !== null && latestLedger !== null ? derivePotView(pot, latestLedger) : null;
+  return { pot, pastDeadline, latestLedger, view };
+}
+
+/** Returns the derived view for the wallet's address, or `null` if unavailable. */
+export function walletPotView(snapshot: PotSnapshot | null, player: string): PlayerPotView | null {
+  return snapshot?.view ? potViewForPlayer(snapshot.view, player) : null;
 }
 
 /** Reads the player's balance of the stake token, in stroops. */

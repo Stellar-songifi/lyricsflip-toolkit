@@ -1,5 +1,5 @@
-import { hasEnoughStake, isPotPastDeadline } from '../src/lib/escrow';
-import type { OnChainPot } from '@lyricsflip-toolkit/sdk';
+import { hasEnoughStake, isPotPastDeadline, walletPotView } from '../src/lib/escrow';
+import { derivePotView, type OnChainPot } from '@lyricsflip-toolkit/sdk';
 
 function pot(deadlineLedger: number): OnChainPot {
   return {
@@ -34,6 +34,38 @@ describe('hasEnoughStake', () => {
   it('is false when the balance is short', () => {
     expect(hasEnoughStake(99n, 100n)).toBe(false);
     expect(hasEnoughStake(0n, 1n)).toBe(false);
+  });
+});
+
+describe('derived pot view in the refund UI', () => {
+  const playerA = 'G...A';
+  const playerB = 'G...B';
+  const base = pot(10);
+
+  function snapshot(potView: ReturnType<typeof derivePotView>) {
+    return { pot: base, pastDeadline: potView.pastDeadline, latestLedger: 11, view: potView };
+  }
+
+  it('shows A returned and B the remaining deposit when A claims first', () => {
+    const view = derivePotView({ ...base, playerAStaked: false }, 11);
+    const state = snapshot(view);
+    expect(walletPotView(state, playerA)).toMatchObject({ depositState: 'returned' });
+    expect(walletPotView(state, playerA)?.claimable).toBe(false);
+    expect(walletPotView(state, playerB)).toMatchObject({ depositState: 'held' });
+    expect(walletPotView(state, playerB)?.claimable).toBe(true);
+    expect(view.remainingPot).toBe('100');
+  });
+
+  it('shows both players fully refunded when B claims last', () => {
+    const view = derivePotView(
+      { ...base, playerAStaked: false, playerBStaked: false, status: 'refunded' },
+      11,
+    );
+    const state = snapshot(view);
+    expect(walletPotView(state, playerA)).toMatchObject({ depositState: 'refunded' });
+    expect(walletPotView(state, playerB)).toMatchObject({ depositState: 'refunded' });
+    expect(view.fullyRefunded).toBe(true);
+    expect(view.remainingPot).toBe('0');
   });
 });
 
