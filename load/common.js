@@ -23,6 +23,33 @@ export const ENVIRONMENT =
   (/^(http:\/\/)?(127\.0\.0\.1|localhost)/.test(BASE_URL) ? 'local-mock' : 'staging');
 export const SUMMARY_EXPORT = __ENV.SUMMARY_EXPORT || 'load/last-run-summary.json';
 
+/**
+ * Storage mode distinguishes the in-process mock settlement harness from a
+ * full-stack run backed by real persistence. Baselines are only comparable
+ * within the same mode.
+ */
+export const STORAGE_MODES = {
+  mock: 'mock',
+  fullStack: 'full-stack',
+};
+
+function resolveStorageMode() {
+  const explicit = String(__ENV.STORAGE_MODE || '').trim().toLowerCase();
+  if (explicit === STORAGE_MODES.mock || explicit === 'local-mock') return STORAGE_MODES.mock;
+  if (explicit === STORAGE_MODES.fullStack || explicit === 'fullstack' || explicit === 'full') {
+    return STORAGE_MODES.fullStack;
+  }
+  // The local harness is the only mode that serves the /mock/* endpoints.
+  const harnessConfigured = Boolean(__ENV.MOCK_SETTLEMENT_URL || __ENV.RECONCILE_TRIGGER_URL);
+  if (ENVIRONMENT === 'local-mock' || harnessConfigured) return STORAGE_MODES.mock;
+  return STORAGE_MODES.fullStack;
+}
+
+export const STORAGE_MODE = resolveStorageMode();
+export const COMMIT_SHA =
+  __ENV.GITHUB_SHA || __ENV.GIT_COMMIT || __ENV.COMMIT_SHA || __ENV.COMMIT || '';
+=======
+
 export const VUS = positiveInt(__ENV.LOAD_VUS, 10);
 export const RAMP_UP = __ENV.LOAD_RAMP_UP || '5s';
 export const STEADY_DURATION = __ENV.LOAD_DURATION || '20s';
@@ -271,10 +298,19 @@ export function writeSummary(data, scenarios) {
       generatedAt: new Date().toISOString(),
       environment: ENVIRONMENT,
       baseUrl: BASE_URL,
-      commit: __ENV.GITHUB_SHA || '',
+      commit: COMMIT_SHA,
       runLabel: __ENV.RUN_LABEL || '',
       durationMs: (data.state && data.state.testRunDurationMs) || 0,
+      storageMode: STORAGE_MODE,
+      scenarioSizes: {
+        vus: VUS,
+        rampUp: RAMP_UP,
+        steadyDuration: STEADY_DURATION,
+        rampDown: RAMP_DOWN,
+        reconcileBacklog: envInt('RECONCILE_BACKLOG', 200),
+      },
     },
+=======
     scenarios: {},
     checks: {
       passed: (data.metrics.checks && data.metrics.checks.values.passes) || 0,
@@ -310,7 +346,7 @@ export function writeSummary(data, scenarios) {
 
   const lines = [
     '',
-    `k6 summary (${ENVIRONMENT})`,
+    `k6 summary (${ENVIRONMENT}, ${STORAGE_MODE}${COMMIT_SHA ? `, ${COMMIT_SHA.slice(0, 12)}` : ''})`,
     'scenario                     p95(ms)   p99(ms)   errors    success   rps',
     '-------------------------------------------------------------------------',
   ];

@@ -62,6 +62,53 @@ A non-zero exit means a scenario regressed beyond tolerance. Defaults are in
 `BASELINE_P99_TOLERANCE`, `BASELINE_ERROR_TOLERANCE`, `BASELINE_RPS_TOLERANCE` and
 `BASELINE_SUCCESS_TOLERANCE`.
 
+### Summary metadata
+
+Every summary (and the baseline promoted from it) records the run's profile so two runs can be
+compared meaningfully:
+
+| Field | Source | Notes |
+| --- | --- | --- |
+| `commit` | `GITHUB_SHA` or `git rev-parse HEAD` | Commit the run was captured against. |
+| `environment` | `ENVIRONMENT` | `local-mock`, `staging`, etc. |
+| `storageMode` | `STORAGE_MODE` | `mock` (in-process harness) or `full-stack` (Postgres + real game server). |
+| `scenarioSizes` | `LOAD_VUS`, `LOAD_DURATION`, `RECONCILE_VUS`, `RECONCILE_BACKLOG`, … | Per-scenario load profile. |
+| `scenarios` | k6 metrics | p95/p99, error rate, success rate and RPS per scenario. |
+
+### Compatible baseline selection
+
+`compare-baseline.js` refuses to compare runs that are not like-for-like. A comparison is
+**incompatible** (exit code `2`, configuration error) when:
+
+- the summary and baseline disagree on `storageMode` — a mock summary can never pass as a
+  full-stack comparison, and vice versa;
+- the summary and baseline disagree on `environment`;
+- the summary and baseline disagree on `scenarioSizes` (VUs, duration, backlog, …);
+- either file has no scenarios, a non-numeric rate, or a tolerance that is not a positive number.
+
+A **missing required scenario** (present in the baseline, absent from the summary) fails the
+comparison (exit code `1`). A complete run within tolerance exits `0`. Both the summary and the
+baseline commit identifiers are printed with every delta so regressions can be traced to a
+specific tree.
+
+### Comparator fixtures
+
+`load/compare-baseline.js` ships with command-line fixtures under `load/fixtures/`:
+
+```bash
+# Missing scenario → exit 1
+node load/compare-baseline.js load/fixtures/summary-missing-scenario.json load/fixtures/baseline.json
+
+# Regression beyond tolerance → exit 1
+node load/compare-baseline.js load/fixtures/summary-regression.json load/fixtures/baseline.json
+
+# Complete passing run → exit 0
+node load/compare-baseline.js load/fixtures/summary-pass.json load/fixtures/baseline.json
+
+# Incompatible storage mode / empty baseline / bad tolerance → exit 2
+node load/compare-baseline.js load/fixtures/summary-mock.json load/fixtures/baseline-full-stack.json
+```
+
 ## Run against a staging-like game server
 
 The solo and head-to-head scenarios target the real HTTP API. Use `mock` settlement mode to avoid
@@ -109,6 +156,30 @@ a scaled Stellar network.
 
    Commit `load/baseline.json` together with [`BASELINE.md`](./BASELINE.md) in the same PR.
 
+### Repeatable full-stack capture
+
+A full-stack capture must be reproducible from a clean checkout so its baseline can be trusted:
+
+1. Check out the exact commit to measure and record it: `git rev-parse HEAD` (or export
+   `GITHUB_SHA`). The summary stores it as `commit`.
+2. Bring up Postgres, apply migrations and seed lyrics. Start the game server with
+   `STORAGE_MODE=full-stack` and `STELLAR_SETTLEMENT_MODE=mock` (or a testnet escrow) so the
+   summary is tagged as full-stack rather than the in-process harness.
+3. Provision tokens with `load/provision-tokens.js` (see above) and point `LOAD_TOKEN_FILE` at
+   them.
+4. Run `load/all.js` with fixed `LOAD_VUS`, `LOAD_DURATION`, `RECONCILE_VUS` and
+   `RECONCILE_BACKLOG` values and `ENVIRONMENT=staging` (or your environment name). These become
+   `scenarioSizes` and must match the baseline you intend to compare against.
+5. Compare against a baseline with the same `storageMode`, `environment` and `scenarioSizes`:
+
+   ```bash
+   node load/compare-baseline.js staging-summary.json load/baseline-full-stack.json
+   ```
+
+   A mock baseline (`storageMode: "mock"`) is rejected as incompatible, so a local harness run can
+   never be mistaken for a full-stack result. Promote the summary with `update-baseline.js` only
+   after the comparison passes.
+
 ### Configuration reference
 
 | Variable | Default | Purpose |
@@ -120,6 +191,8 @@ a scaled Stellar network.
 | `RECONCILE_PATH` | `/mock/reconcile` | Sweep trigger path. |
 | `RECONCILE_STATUS_PATH` | `/mock/reconcile/status` | Last-sweep status path. |
 | `ENVIRONMENT` | derived from `BASE_URL` | Summary tag (`local-mock` or `staging`). |
+| `STORAGE_MODE` | `mock` | Summary tag (`mock` or `full-stack`); part of baseline compatibility. |
+| `GITHUB_SHA` | `git rev-parse HEAD` | Commit recorded in the summary. |
 | `LOAD_VUS` | `10` | Peak VUs for solo and wager ramping scenarios. |
 | `LOAD_DURATION` | `20s` | Steady-state duration for ramping scenarios. |
 | `LOAD_RAMP_UP` / `LOAD_RAMP_DOWN` | `5s` / `5s` | Ramp stages. |
@@ -149,4 +222,6 @@ a scaled Stellar network.
 baseline and uploads the summary artifact. Supplying staging URL/auth/reconcile secrets runs
 against that environment; promote a reviewed staging baseline before treating CI as a performance
 gate. The `update_baseline` dispatch input skips the regression check and uploads the summary as a
-candidate.
+candidate. CI compares only against a baseline whose `storageMode`, `environment` and
+`scenarioSizes` match the run; a mismatch fails with a configuration error instead of reporting
+deltas.

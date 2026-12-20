@@ -9,6 +9,7 @@ import {
   WalletLinkService,
 } from '@lyricsflip-toolkit/server';
 import { CoinFlipService } from './coin-flip.service';
+import { CoinFlipOutcome } from './coin-flip-outcome.entity';
 import { Tokens } from './tokens';
 import { config } from './config';
 import { pvpEvents } from './events';
@@ -74,7 +75,7 @@ class CoinFlipController {
     TypeOrmModule.forRoot({
       type: 'postgres',
       url: config.databaseUrl,
-      entities: PVP_ENTITIES,
+      entities: [...PVP_ENTITIES, CoinFlipOutcome],
       migrations: PVP_MIGRATIONS,
       migrationsRun: true,
       extra: config.databaseSchema ? { options: `-c search_path=${config.databaseSchema}` } : undefined,
@@ -89,5 +90,6 @@ class CoinFlipController {
   ],
   controllers: [CoinFlipController],
   providers: [CoinFlipService],
+  exports: [CoinFlipService],
 })
 export class AppModule {}
