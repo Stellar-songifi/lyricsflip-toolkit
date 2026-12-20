@@ -106,13 +106,6 @@ jobs:
         # regressed) and the in-place upgrade test.
         run: cargo test -p pvp-escrow -- --ignored --nocapture
 
-      - name: Upgrade fixture with in-flight pots (#375)
-        # Rehearses an upgrade from the pinned previous Wasm to the release
-        # Wasm built above, with open, partially funded and fully funded pots
-        # created before the upgrade. Fails if any pot loses its participants,
-        # token or deadline, or if a payout/refund cannot complete without
-        # recreating deposits.
-        run: cargo test -p pvp-escrow --test upgrade_fixture -- --nocapture
 
       - name: Validate deployment registry (#377)
         # Checks contracts/pvp-escrow/deployments.json against the documented

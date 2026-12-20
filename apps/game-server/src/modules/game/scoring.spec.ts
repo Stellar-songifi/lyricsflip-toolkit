@@ -37,7 +37,7 @@ describe('minimum partial-match length (issue #300)', () => {
     expect(classifyGuess('Thrif', 'Thrift')).toBe(GuessOutcome.PARTIAL);
     expect(classifyGuess('Гории', 'Горит')).toBe(GuessOutcome.PARTIAL);
     expect(classifyGuess('夜に駆けろ', '夜に駆ける')).toBe(GuessOutcome.PARTIAL);
-    expect(classifyGuess('حبكم', 'حبكن')).toBe(GuessOutcome.PARTIAL);
+    expect(classifyGuess('احبكم', 'احبكن')).toBe(GuessOutcome.PARTIAL);
   });
 
   it('refuses near-miss credit below the threshold, in any script', () => {

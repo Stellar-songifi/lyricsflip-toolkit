@@ -1,9 +1,8 @@
-import { BadRequestException, Logger, UseFilters, UsePipes, ValidationPipe } from '@nestjs/common';
+import { ArgumentsHost, BadRequestException, Logger, UseFilters, UsePipes, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { OnEvent } from '@nestjs/event-emitter';
 import {
-  ArgumentsHost,
   ConnectedSocket,
   MessageBody,
   OnGatewayConnection,
@@ -64,6 +63,23 @@ class AuthPayload {
  * `waitingForOpponent` flag so a client that has already answered knows the
  * round is not over yet and it should wait for the next `lyric`.
  */
+class WsValidationExceptionFilter extends BaseWsExceptionFilter {
+  catch(exception: unknown, host: ArgumentsHost): void {
+    if (exception instanceof BadRequestException) {
+      const response = exception.getResponse();
+      const message =
+        typeof response === 'string'
+          ? response
+          : Array.isArray((response as { message?: unknown }).message)
+            ? ((response as { message: string[] }).message).join('; ')
+            : ((response as { message?: string }).message ?? exception.message);
+      super.catch(new WsException(message), host);
+      return;
+    }
+    super.catch(exception, host);
+  }
+}
+
 @WebSocketGateway({
   namespace: '/game',
 })
@@ -235,19 +251,3 @@ export class GameGateway implements OnGatewayConnection {
  * with a readable message, so clients get a validation error instead of a
  * generic exception (or a downstream database error).
  */
-class WsValidationExceptionFilter extends BaseWsExceptionFilter {
-  catch(exception: unknown, host: ArgumentsHost): void {
-    if (exception instanceof BadRequestException) {
-      const response = exception.getResponse();
-      const message =
-        typeof response === 'string'
-          ? response
-          : Array.isArray((response as { message?: unknown }).message)
-            ? ((response as { message: string[] }).message).join('; ')
-            : ((response as { message?: string }).message ?? exception.message);
-      super.catch(new WsException(message), host);
-      return;
-    }
-    super.catch(exception, host);
-  }
-}

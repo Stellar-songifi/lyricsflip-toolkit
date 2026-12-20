@@ -45,8 +45,8 @@ import { RequestContextMiddleware, RequestContextModule } from './config/request
     TerminusModule,
     ThrottlerModule.forRootAsync({
       inject: [ConfigService],
-      useFactory: (configService: ConfigService<AppConfig, true>) => {
-        const throttle = configService.get('throttle', { infer: true });
+      useFactory: (configService: ConfigService) => {
+        const throttle = configService.get("throttle") ?? { default: { ttl: 60, limit: 100 } };
         return {
           throttlers: [
             {
@@ -118,9 +118,9 @@ import { RequestContextMiddleware, RequestContextModule } from './config/request
     ChallengesModule,
   ],
   controllers: [AppController],
-  providers: [AppService, StellarHealthIndicator],
   providers: [
     AppService,
+    StellarHealthIndicator,
     {
       provide: APP_GUARD,
       useClass: ThrottlerGuard,

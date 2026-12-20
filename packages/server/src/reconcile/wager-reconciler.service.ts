@@ -202,8 +202,8 @@ export class WagerReconcilerService implements OnApplicationBootstrap, OnModuleD
     // Prefer the structured category/attempt count; fall back to the legacy
     // sentence only for rows written before the structured fields existed.
     const category = wager.failureCategory ?? null;
-    let attempts = wager.attemptCount ?? null;
-    if (category !== 'attempts_exhausted') {
+    let attempts = wager.reconcileAttempts ?? null;
+    if (category !== 'retries_exhausted') {
       if (category !== null) return;
       const legacy = /^Settlement did not land after (\d+) attempts$/.exec(wager.failureReason ?? '');
       if (!legacy) return;
@@ -216,14 +216,14 @@ export class WagerReconcilerService implements OnApplicationBootstrap, OnModuleD
       event: 'reconciliation.exhausted',
       wagerId: wager.id,
       attempts,
-      failureCategory: 'attempts_exhausted',
+      failureCategory: 'retries_exhausted',
       failureReason,
     });
     try {
       this.options.observability?.onReconcileExhausted?.({
         wagerId: wager.id,
         attempts,
-        failureCategory: 'attempts_exhausted',
+        failureCategory: 'retries_exhausted',
         failureReason,
       });
     } catch (err) {

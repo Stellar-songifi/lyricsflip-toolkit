@@ -131,6 +131,7 @@ export type ReconcileSweepOutcome = 'success' | 'failed' | 'skipped';
 
 export interface ReconcileSweepObservation {
   outcome: ReconcileSweepOutcome;
+  attempted?: number; failed?: number; completed?: number; deferred?: number;
   durationSeconds: number;
   /** Wagers due at the sweep cutoff, not just the page selected for this sweep. */
   backlog?: number;
@@ -141,10 +142,12 @@ export interface ReconcileSweepObservation {
 export interface ReconcileExhaustedObservation {
   wagerId: string;
   attempts: number;
+  failureCategory?: string;
   failureReason: string;
 }
 
 export interface PvpObservabilityOptions {
+  onReconcileDeferred?: (observation: { deferred: number; backlog: number }) => void;
   /** Called after each reconciliation sweep. Observer errors are ignored. */
   onReconcileSweep?: (observation: ReconcileSweepObservation) => void;
   /** Called once when a wager exhausts its settlement reconciliation attempts. */

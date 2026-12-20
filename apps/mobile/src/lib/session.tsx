@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Keypair } from '@stellar/stellar-sdk';
 import { API_TIMEOUT_MS, API_URL, FRIENDBOT_URL } from './config';
-import { createApi, type Api, type ApiError, type User } from './api';
+import { createApi, type Api, ApiError, type User } from './api';
 import { captureException } from './errors';
 import { secureStore } from './secure-store';
 import { fundWithFriendbot, loadOrCreateWallet, signEnvelope } from './wallet';

@@ -1,3 +1,4 @@
+import { GuessOutcome } from '../src/modules/game/scoring';
 import 'reflect-metadata';
 import { Client } from 'pg';
 import { DataSource } from 'typeorm';
@@ -53,9 +54,9 @@ describe('player data queries (e2e)', () => {
 
   it('lands both increments of two concurrent awardXp calls (#98)', async () => {
     const { id } = await newUser('racer');
-    await users.awardXp(id, 400, true);
+    await users.awardXp(id, 400, GuessOutcome.CORRECT);
 
-    await Promise.all([users.awardXp(id, 100, true), users.awardXp(id, 100, true)]);
+    await Promise.all([users.awardXp(id, 100, GuessOutcome.CORRECT), users.awardXp(id, 100, GuessOutcome.CORRECT)]);
 
     expect(await users.findById(id)).toMatchObject({
       xp: 600,

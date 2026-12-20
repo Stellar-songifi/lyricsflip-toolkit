@@ -151,7 +151,6 @@ jobs:
 
       - name: End-to-end tests
         run: npm run test:e2e
-        run: npm run test:e2e
 
   migration-drift:
     runs-on: ubuntu-latest

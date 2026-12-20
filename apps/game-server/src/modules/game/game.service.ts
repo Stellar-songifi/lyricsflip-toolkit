@@ -12,7 +12,6 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { primaryRepository } from '@lyricsflip-toolkit/server';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { ArrayContains, EntityManager, In, LessThan, Raw, Repository } from 'typeorm';
-import { GameSession, GameSessionStatus, GameMode } from './entities/game-session.entity';
 import { describeFilters, LyricsService } from '../lyrics/lyrics.service';
 import { Lyric } from '../lyrics/entities/lyric.entity';
 import {
@@ -190,6 +189,9 @@ export class GameService {
    * Always call `this.now()` rather than `Date.now()` inside this class.
    */
   now: () => number = Date.now;
+  private lobbyCutoff() { return new Date(this.now() - this.configService.get("roomLobbyTtlSeconds", { infer: true }) * 1000); }
+  private lobbyExpiresAt(createdAt: Date) { return new Date(new Date(createdAt).getTime() + this.configService.get("roomLobbyTtlSeconds", { infer: true }) * 1000); }
+  private isLobbyExpired(session: GameSession) { return session.playerIds.length <= 1 && session.createdAt <= this.lobbyCutoff(); }
   private readonly logger = new Logger(GameService.name);
 
   constructor(
@@ -547,7 +549,7 @@ export class GameService {
       status: In([GameSessionStatus.FINISHED, GameSessionStatus.CANCELLED]),
     };
 
-    let where: Record<string, unknown> = baseWhere;
+    let where: Record<string, unknown> | Record<string, unknown>[] = baseWhere;
     let skip: number | undefined = (page - 1) * take;
 
     if (cursor !== undefined) {
@@ -798,7 +800,7 @@ export class GameService {
       session.xpAwarded = { ...(session.xpAwarded ?? {}), [userId]: xpAwardedSoFar + xpAward };
 
       // Record this player's answer for the current round.
-      answersThisRound[userId] = { outcome, points };
+      answersThisRound[userId] = { outcome, points, breakdown };
       roundAnswers[roundKey] = answersThisRound;
       session.roundAnswers = roundAnswers;
 
@@ -864,7 +866,7 @@ export class GameService {
   private async advanceRound(
     manager: EntityManager,
     session: GameSession,
-  ): Promise<PublicLyric | null> {
+  ): Promise<RoundAdvance> {
     const next =
       session.currentRound >= session.totalRounds ? null : await this.nextLyricFor(session);
 
@@ -891,7 +893,8 @@ export class GameService {
         throw new ConflictException('Session was already finished');
       }
       Object.assign(session, finished);
-      return null;
+      await this.usersService.recordGamePlayed(session.playerIds, manager);
+      return {justFinished:true,nextLyric:null};
     }
 
     const shownAt = new Date(this.now());
@@ -901,7 +904,7 @@ export class GameService {
     session.roundStartedAt = shownAt;
     session.currentLyricShownAt = shownAt;
     await manager.save(GameSession, session);
-    return toPublicLyric(next, session);
+    return {justFinished:false,nextLyric:this.toPublicLyric(next, session)};
   }
 
   /** An unseen lyric matching the session's filters, or `null` if none is left. */
@@ -917,8 +920,6 @@ export class GameService {
     }
   }
 
-  private emitFinished(session: GameSession): void {
-    const finished: SessionFinishedEvent = {
   private async lockSession(manager: EntityManager, sessionId: string): Promise<GameSession> {
     const session = await manager.findOne(GameSession, {
       where: { id: sessionId },
@@ -930,78 +931,6 @@ export class GameService {
     return session;
   }
 
-  /**
-   * Ends the current round of a locked, active session: deals the next card,
-   * or finishes the session after the last round. A shrinking pool with no
-   * unseen lyric left also finishes it, rather than failing mid-game (#37).
-   */
-  private async advanceRound(manager: EntityManager, session: GameSession): Promise<RoundAdvance> {
-    let next: Awaited<ReturnType<LyricsService['getRandom']>> | null = null;
-    if (session.currentRound < session.totalRounds) {
-      try {
-        next = await this.lyricsService.getRandom(session.seenLyricIds);
-      } catch (err) {
-        if (!(err instanceof NotFoundException)) throw err;
-      }
-    }
-
-    if (next) {
-      session.seenLyricIds = [...session.seenLyricIds, next.id];
-      session.currentLyricId = next.id;
-      session.currentRound += 1;
-      session.roundStartedAt = new Date(this.now());
-      await manager.save(GameSession, session);
-      return { justFinished: false, nextLyric: this.toPublicLyric(next, session) };
-    }
-
-  /** A lyric the session hasn't shown yet, or `null` when none is left. */
-  private async nextUnseenLyric(seenLyricIds: string[]): Promise<Lyric | null> {
-    try {
-      return await this.lyricsService.getRandom(seenLyricIds);
-    } catch (error) {
-      if (error instanceof NotFoundException) return null;
-      throw error;
-    }
-  }
-
-  private advanceRound(session: GameSession, next: Lyric): void {
-    session.seenLyricIds = [...session.seenLyricIds, next.id];
-    session.currentLyricId = next.id;
-    session.currentRound += 1;
-    session.roundStartedAt = new Date(this.now());
-  }
-
-  /**
-   * The single `active` → `finished` transition. The update is conditional, so
-   * it succeeds once per session, and every player's `gamesPlayed` is counted
-   * in the same transaction (issue #97).
-   */
-  private async finishSession(manager: EntityManager, session: GameSession): Promise<void> {
-    const finished = {
-      status: GameSessionStatus.FINISHED,
-      currentLyricId: null,
-      roundStartedAt: null,
-    };
-    // A conditional update, not an unconditional save(), so a session can only
-    // finish once.
-    const result = await manager.update(
-      GameSession,
-      { id: session.id, status: GameSessionStatus.ACTIVE },
-      {
-        ...finished,
-        scores: session.scores,
-        xpAwarded: session.xpAwarded,
-        currentStreak: session.currentStreak,
-        roundAnswers: session.roundAnswers,
-      },
-    );
-    if (!result.affected) {
-      throw new ConflictException('Session was already finished');
-    }
-    Object.assign(session, finished);
-    return { justFinished: true, nextLyric: null };
-  }
-
   private emitFinished(session: GameSession): void {
     const event: SessionFinishedEvent = {
       requestId: this.requestContext?.requestId,
@@ -1010,15 +939,6 @@ export class GameService {
       playerIds: [...session.playerIds],
       scores: { ...session.scores },
     };
-    this.eventEmitter.emit('game.session.finished', finished);
-  }
-}
-
-/** When the current round closes, as a Unix timestamp in ms. */
-function deadlineOf(session: { roundStartedAt: Date | null; roundSeconds: number }): number {
-  return session.roundStartedAt
-    ? new Date(session.roundStartedAt).getTime() + session.roundSeconds * 1000
-    : Infinity;
     this.eventEmitter.emit('game.session.finished', event);
   }
 
@@ -1047,9 +967,6 @@ function deadlineOf(session: Pick<GameSession, 'roundStartedAt' | 'roundSeconds'
     ? new Date(session.roundStartedAt).getTime() + session.roundSeconds * 1000
     : Infinity;
 }
-    await this.usersService.recordGamePlayed(session.playerIds, manager);
-  }
-}
 
 function matchResultFor(session: GameSession, userId: string): MatchResult {
   if (session.status === GameSessionStatus.CANCELLED) return 'cancelled';
@@ -1059,18 +976,4 @@ function matchResultFor(session: GameSession, userId: string): MatchResult {
   const best = Math.max(...others.map((id) => session.scores[id] ?? 0));
   if (mine === best) return 'draw';
   return mine > best ? 'win' : 'loss';
-}
-
-function toPublicLyric(
-  lyric: { id: string; snippet: string; genre: string; decade: number },
-  session: { roundStartedAt: Date | null; roundSeconds: number },
-): PublicLyric {
-  const startedAt = session.roundStartedAt ? new Date(session.roundStartedAt).getTime() : Date.now();
-  return {
-    id: lyric.id,
-    snippet: lyric.snippet,
-    genre: lyric.genre,
-    decade: lyric.decade,
-    roundEndsAt: startedAt + session.roundSeconds * 1000,
-  };
 }

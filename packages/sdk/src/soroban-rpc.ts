@@ -250,7 +250,6 @@ export class SorobanRpc {
       typeof source === 'string'
         ? await this.withFailover((server) => server.getAccount(source))
         : source;
-    const account = typeof source === 'string' ? await this.server.getAccount(source) : source;
     const { fee, fallback } = await this.inclusionFee();
     const transaction = new TransactionBuilder(account, {
       fee,
@@ -263,8 +262,7 @@ export class SorobanRpc {
     // which contract error a failed simulation hit.
     let prepared: Transaction;
     try {
-      return await this.withFailover((server) => server.prepareTransaction(transaction));
-      const simulation = await this.server.simulateTransaction(transaction, undefined, undefined, true);
+      const simulation = await this.withFailover(server => server.simulateTransaction(transaction, undefined, undefined, true));
       if (rpc.Api.isSimulationError(simulation)) {
         throw new SimulationError(method, contractId, simulation.error, simulation.events);
       }

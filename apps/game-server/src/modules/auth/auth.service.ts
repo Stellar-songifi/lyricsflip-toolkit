@@ -48,22 +48,19 @@ export class AuthService {
     }
 
     const user = await this.usersService.findById(record.userId);
-    if (!user) {
+    if (!user?.walletAddress) {
       throw new UnauthorizedException('Invalid refresh token');
     }
 
     // Rotate: revoke the presented token and issue a new one in the same family.
-    record.revoked = true;
+    await this.refreshSessions.revoke(tokenHash);
     const accessToken = this.signAccessToken(user.id, user.walletAddress, user.tokenVersion ?? 0);
-    const newRefreshToken = this.issueRefreshToken(user.id, record.familyId);
+    const newRefreshToken = await this.issueRefreshToken(user.id, record.familyId);
     return { accessToken, refreshToken: newRefreshToken, user };
   }
 
   async logout(refreshToken: string) {
-    const record = this.refreshTokens.get(this.hashToken(refreshToken));
-    if (record) {
-      record.revoked = true;
-    }
+    await this.refreshSessions.revoke(this.hashToken(refreshToken));
     return { success: true };
   }
 
@@ -74,9 +71,9 @@ export class AuthService {
     );
   }
 
-  private issueRefreshToken(userId: string, familyId: string) {
+  private async issueRefreshToken(userId: string, familyId: string) {
     const token = randomBytes(32).toString('hex');
-    this.refreshTokens.set(this.hashToken(token), {
+    await this.refreshSessions.set({
       tokenHash: this.hashToken(token),
       userId,
       familyId,

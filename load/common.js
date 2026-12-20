@@ -48,7 +48,6 @@ function resolveStorageMode() {
 export const STORAGE_MODE = resolveStorageMode();
 export const COMMIT_SHA =
   __ENV.GITHUB_SHA || __ENV.GIT_COMMIT || __ENV.COMMIT_SHA || __ENV.COMMIT || '';
-=======
 
 export const VUS = positiveInt(__ENV.LOAD_VUS, 10);
 export const RAMP_UP = __ENV.LOAD_RAMP_UP || '5s';
@@ -310,7 +309,6 @@ export function writeSummary(data, scenarios) {
         reconcileBacklog: envInt('RECONCILE_BACKLOG', 200),
       },
     },
-=======
     scenarios: {},
     checks: {
       passed: (data.metrics.checks && data.metrics.checks.values.passes) || 0,

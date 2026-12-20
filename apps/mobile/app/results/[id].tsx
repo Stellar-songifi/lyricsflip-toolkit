@@ -20,14 +20,10 @@ export default function Results() {
     void refreshUser();
     let stop = false;
     async function poll() {
-      const [s, wagers] = await Promise.all([api.game.get(id), api.wagers.list().catch(() => null)]);
+      const [s, w] = await Promise.all([api.game.get(id), api.wagers.forMatch(id).catch(() => undefined)]);
       if (stop) return;
       setSession(s);
-      const w = wagers ? (wagers.find((x) => x.matchId === id) ?? null) : undefined;
-      const [s, w] = await Promise.all([api.game.get(id), api.wagers.forMatch(id).catch(() => null)]);
-      if (stop) return;
-      setSession(s);
-      setWager(w);
+      if (w !== undefined) setWager(w);
       // Settlement is asynchronous on the server; keep checking until it lands.
       if (w === undefined || (w && !SETTLED.has(w.status))) setTimeout(() => void poll(), 2000);
     }

@@ -1,10 +1,10 @@
-import { configuration } from './configuration';
+import configuration from './configuration';
 
 describe('configuration: JWT_SECRET', () => {
   const original = process.env;
 
   beforeEach(() => {
-    process.env = { ...original, ...REQUIRED };
+    process.env = { ...original };
     process.env.CORS_ORIGIN = 'https://app.example.com';
   });
 
@@ -31,7 +31,7 @@ describe('configuration: JWT_SECRET', () => {
     process.env.JWT_SECRET = 'a'.repeat(48);
 
     const config = configuration();
-    expect(config.jwtSecret).toBe('a'.repeat(48));
+    expect(config.jwt.secret).toBe('a'.repeat(48));
   });
 });
 

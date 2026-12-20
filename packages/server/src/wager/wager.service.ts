@@ -1,4 +1,5 @@
 import {
+  Optional,
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -143,8 +144,8 @@ export class WagerService {
     @Inject(ESCROW_GATEWAY) private readonly escrow: EscrowGateway,
     private readonly walletLinks: WalletLinkService,
     @Inject(PVP_SETTLEMENT_OPTIONS) private readonly options: PvpSettlementOptions,
-    private readonly clock: () => number = () => Date.now(),
-    private readonly random: () => number = () => Math.random(),
+    @Optional() private readonly clock: () => number = () => Date.now(),
+    @Optional() private readonly random: () => number = () => Math.random(),
   ) {
     // Every decision here reads the row it just wrote: never read a replica.
     this.wagers = primaryRepository(wagers);
@@ -153,9 +154,6 @@ export class WagerService {
 
   private readonly wagers: Repository<Wager>;
   private readonly audit: Repository<WagerAudit>;
-  /** Injectable clock and randomness so retry timing is deterministic in tests. */
-  private readonly clock: () => number;
-  private readonly random: () => number;
 
   // --- proposing and accepting --------------------------------------------
 

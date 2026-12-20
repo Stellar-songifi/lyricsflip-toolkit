@@ -3,6 +3,7 @@ import type { OnChainPot } from '@lyricsflip-toolkit/sdk';
 
 function pot(deadlineLedger: number): OnChainPot {
   return {
+    token: 'C...TOKEN',
     playerA: 'G...A',
     playerB: 'G...B',
     stakeAmount: '100',
@@ -50,13 +51,15 @@ describe('independent escrow access (offline game API)', () => {
   });
 
   function loadEscrowContextModule() {
+    jest.resetModules();
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    return require('../src/lib/escrowContext') as typeof import('../src/lib/escrowContext');
+    return require('../src/lib/escrow') as typeof import('../src/lib/escrow');
   }
 
   it('reads a pot from a reachable RPC fixture without calling the game API', async () => {
     process.env.EXPO_PUBLIC_PVP_ESCROW_CONTRACT_ID = CONTRACT_ID;
     process.env.EXPO_PUBLIC_SOROBAN_RPC_URL = RPC_URL;
+    process.env.EXPO_PUBLIC_STELLAR_NETWORK_PASSPHRASE = 'Test SDF Network ; September 2015';
 
     const gameApiFetch = jest.fn(() => {
       throw new Error('game API is offline');
@@ -65,32 +68,31 @@ describe('independent escrow access (offline game API)', () => {
 
     const fixturePot = pot(42);
     const readPot = jest.fn().mockResolvedValue(fixturePot);
-    const getPotSnapshot = jest.fn().mockResolvedValue(fixturePot);
 
     jest.doMock('@lyricsflip-toolkit/sdk', () => {
       const actual = jest.requireActual('@lyricsflip-toolkit/sdk');
       return {
         ...actual,
+        SorobanRpc: jest.fn().mockImplementation(() => ({ server: { getLatestLedger: async () => ({ sequence: 41 }) } })),
         PvpEscrowClient: jest.fn().mockImplementation(() => ({
-          readPot,
-          getPotSnapshot,
+          getPot: readPot,
         })),
       };
     });
 
     const { getEscrowContext } = loadEscrowContextModule();
-    const context = await getEscrowContext();
+    const context = await getEscrowContext({} as never);
 
     expect(context.contractId).toBe(CONTRACT_ID);
     expect(context.rpcUrl).toBe(RPC_URL);
 
-    const result = await context.client.readPot(POT_ID);
+    const result = await context.client.getPot(POT_ID);
     expect(result).toEqual(fixturePot);
     expect(readPot).toHaveBeenCalledWith(POT_ID);
 
-    const snapshot = await context.client.getPotSnapshot(POT_ID);
-    expect(snapshot).toEqual(fixturePot);
-    expect(getPotSnapshot).toHaveBeenCalledWith(POT_ID);
+    const snapshot = await loadEscrowContextModule().getPotSnapshot({} as never, POT_ID);
+    expect(snapshot.pot).toEqual(fixturePot);
+    expect(readPot).toHaveBeenCalledTimes(2);
 
     expect(gameApiFetch).not.toHaveBeenCalled();
   });
@@ -98,6 +100,7 @@ describe('independent escrow access (offline game API)', () => {
   it('rejects with actionable setup guidance when the contract id is missing', async () => {
     delete process.env.EXPO_PUBLIC_PVP_ESCROW_CONTRACT_ID;
     process.env.EXPO_PUBLIC_SOROBAN_RPC_URL = RPC_URL;
+    process.env.EXPO_PUBLIC_STELLAR_NETWORK_PASSPHRASE = 'Test SDF Network ; September 2015';
 
     const gameApiFetch = jest.fn(() => {
       throw new Error('game API is offline');
@@ -106,10 +109,10 @@ describe('independent escrow access (offline game API)', () => {
 
     const { getEscrowContext } = loadEscrowContextModule();
 
-    await expect(getEscrowContext()).rejects.toThrow(
+    await expect(getEscrowContext({} as never)).rejects.toThrow(
       /EXPO_PUBLIC_PVP_ESCROW_CONTRACT_ID/,
     );
-    await expect(getEscrowContext()).rejects.toThrow(
+    await expect(getEscrowContext({} as never)).rejects.toThrow(
       /\.env\.example|testnet|contract/i,
     );
 

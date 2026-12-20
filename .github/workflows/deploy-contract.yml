@@ -114,7 +114,7 @@ jobs:
           jq --arg net "$NETWORK" --arg id "$CONTRACT_ID" --arg hash "$WASM_HASH" \
              --arg admin "$ADMIN" --arg resolver "$RESOLVER" --arg token "$TOKEN" \
              --arg commit "$COMMIT" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-             '.deployments[$net] = {contractId: $id, wasmHash: $hash, admin: $admin,
+             '.deployments[$net] = {network: $net, contractId: $id, wasmHash: $hash, admin: $admin,
                resolver: $resolver, token: $token, commit: $commit, deployedAt: $date}' \
              pvp-escrow/deployments.json > deployments.tmp
           mv deployments.tmp pvp-escrow/deployments.json

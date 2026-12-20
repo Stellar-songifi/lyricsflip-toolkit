@@ -87,7 +87,11 @@ export class PushService implements OnApplicationBootstrap, OnModuleDestroy {
    * prunes tokens reported dead. Unresolved rows are deferred to the back of
    * the queue so a stuck lookup cannot starve later ready receipts.
    */
-  async sweepReceipts(): Promise<void> {
+  sweepReceipts(): Promise<void> {
+    return this.running ??= this.runSweep().catch(err => { this.logger.warn(String(err)); }).finally(() => { this.running = null; });
+  }
+
+  private async runSweep(): Promise<void> {
     if (!this.receipts) return;
     const pageSize = Math.max(1, Number(process.env.PUSH_RECEIPT_PAGE_SIZE ?? 100));
     const budget = Math.max(1, Number(process.env.PUSH_RECEIPT_BUDGET ?? 500));

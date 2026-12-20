@@ -21,6 +21,7 @@ export interface EscrowContext {
   rpc: SorobanRpc;
   client: PvpEscrowClient;
   contractId: string;
+  rpcUrl: string;
 }
 
 /** Thrown when the escrow contract / RPC endpoint is not configured. */
@@ -66,7 +67,7 @@ export async function getEscrowContext(api: Api): Promise<EscrowContext> {
 
   const rpc = new SorobanRpc({ rpcUrl, networkPassphrase });
   const client = new PvpEscrowClient(rpc, PVP_ESCROW_CONTRACT_ID);
-  return { rpc, client, contractId: PVP_ESCROW_CONTRACT_ID };
+  return { rpc, rpcUrl, client, contractId: PVP_ESCROW_CONTRACT_ID };
 }
 
 /** Reads a pot straight from the contract; `null` if none exists for `potId`. */
@@ -107,7 +108,9 @@ export async function getStakeTokenBalance(
   tokenAddress?: string,
 ): Promise<bigint> {
   const { rpc, client } = await getEscrowContext(api);
-  const token = tokenAddress ?? (await client.getConfig()).token;
+  const tokens = tokenAddress ? [tokenAddress] : (await client.getConfig()).tokens;
+  if (tokens.length !== 1) throw new EscrowUnavailableError('Specify the stake token for this pot.');
+  const token = tokens[0];
   const raw = await rpc.read(token, 'balance', [addressToScVal(player)]);
   return toBigInt(raw);
 }

@@ -30,7 +30,7 @@ describe('GameGateway (issue #29)', () => {
     mockJwtService = {
       verify: jest.fn(),
     };
-    gateway = new GameGateway(mockGameService, mockJwtService);
+    gateway = new GameGateway(mockGameService, mockJwtService, { get: () => "" } as never);
   });
 
   it('allows a participant to call getSession', async () => {

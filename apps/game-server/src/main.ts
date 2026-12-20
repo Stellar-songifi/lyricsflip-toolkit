@@ -44,7 +44,7 @@ export function buildOpenApiDocument(app: INestApplication) {
  */
 class CorsIoAdapter extends IoAdapter {
   constructor(
-    app: Parameters<typeof IoAdapter>[0],
+    app: ConstructorParameters<typeof IoAdapter>[0],
     private readonly corsOrigin: string | string[] | undefined,
   ) {
     super(app);
@@ -145,7 +145,7 @@ async function bootstrap() {
     logger.warn('CORS is disabled because CORS_ORIGIN is not configured.');
   }
 
-  app.useWebSocketAdapter(new CorsIoAdapter(app, corsOrigin));
+  app.useWebSocketAdapter(new CorsIoAdapter(app, corsOrigin ?? undefined));
 
   app.useGlobalPipes(
     new ValidationPipe({

@@ -10,7 +10,7 @@ describe('PushService', () => {
       ]),
       delete: jest.fn(),
     };
-    const transport: PushTransport = { send: jest.fn().mockResolvedValue(tickets) };
+    const transport: PushTransport = { getReceipts: jest.fn().mockResolvedValue([]), send: jest.fn().mockResolvedValue(tickets) };
     return { repo, transport, service: new PushService(repo as never, transport) };
   }
 
@@ -104,7 +104,7 @@ describe('PushService.register (issue #325)', () => {
       }),
     };
 
-    const transport: PushTransport = { send: jest.fn().mockResolvedValue([]) };
+    const transport: PushTransport = { getReceipts: jest.fn().mockResolvedValue([]), send: jest.fn().mockResolvedValue([]) };
     const service = new PushService(repo as never, transport);
     return {
       service,
