@@ -22,10 +22,29 @@ the result; CI fails on TypeDoc warnings or a stale copy.
 | `PvpEscrowClient#getPot` / `getConfig` | Read contract state (free simulations). `getPot` returns `null` for an unknown pot. |
 | `SorobanRpc` | Builds, simulates, submits and polls. Every submission ends as `confirmed`, `pending` (outcome unknown: reconcile, don't retry blindly) or `failed` (definitely changed nothing). |
 | `toStroops`, `fromStroops`, `assertPositiveStroops`, ... | Amounts as decimal strings of base units (1 token = 10,000,000 stroops). They throw `InvalidAmountError` on floats, too many decimals, or values outside i128. |
+| `toBaseUnits`, `fromBaseUnits` | The same conversions at an explicit token precision, for allowed tokens that don't use seven decimals. See [Token precision](#token-precision). |
 | `potIdToScVal` | Encodes a UUID as the contract's 16-byte pot key. |
 | `PvpEscrowError` | The contract's error codes, for use with `isContractError(err, code)`. |
 | `isContractError` | Matches a failed simulation against a contract error code, decoded from its diagnostic events. If there are none, it matches the message and logs a warning. |
 | `decodePvpEscrowEvents`, `PvpEscrowClient#getEvents` | Typed `PotOpened`, `Staked`, `Resolved`, `Refunded`, `Claimed` and `RoleChanged` events from a `getTransaction` result or a transaction hash. |
+
+## Token precision
+
+`toStroops` and `fromStroops` assume seven decimals, which is right for Stellar classic assets and their
+Stellar Asset Contracts. The contract accepts several token addresses, and a Soroban token can use another
+scale, so pass the token's precision explicitly when it may differ:
+
+```ts
+toBaseUnits('1.25', 2); // '125'
+toBaseUnits('1.25', 7); // '12500000' (same as toStroops('1.25'))
+fromBaseUnits('125', 2); // '1.25'
+toBaseUnits('1.255', 2); // throws InvalidAmountError: never rounds
+```
+
+The SDK does not look precision up. The client supplies it from the token's metadata: read the SEP-41
+`decimals()` of the token contract once (a free simulation) and cache it per token address, or hard-code it
+for tokens your app allows. Precision must be a whole number from 0 to `MAX_TOKEN_DECIMALS` (38). Math is on
+strings and `bigint`, never floats, and every result stays inside i128.
 
 ## `SorobanRpc` options
 
