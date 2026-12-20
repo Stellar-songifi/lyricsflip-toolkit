@@ -23,7 +23,7 @@ export default function Solo() {
   return (
     <Screen>
       <Title>Solo</Title>
-      <Body muted>Ten lyrics. Name the song or the artist. Streaks earn bonus points.</Body>
+      <Body muted>Name the song or the artist. Streaks earn bonus points.</Body>
       <Button label="Start" onPress={start} busy={busy} />
       <ErrorText>{error}</ErrorText>
     </Screen>
