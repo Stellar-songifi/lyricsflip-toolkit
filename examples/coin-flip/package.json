@@ -53,6 +53,7 @@
       ]
     },
     "transformIgnorePatterns": [
+      "/packages/(sdk|server)/dist/",
       "node_modules/(?!(@stellar|uint8array-extras|@exodus|@noble|axios|eventsource|smol-toml)/)"
     ],
     "testEnvironment": "node",

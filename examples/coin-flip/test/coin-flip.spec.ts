@@ -11,6 +11,8 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Keypair, Networks, TransactionBuilder } from '@stellar/stellar-sdk';
 import request from 'supertest';
+import { WagerService } from '@lyricsflip-toolkit/server';
+import { CoinFlipService } from '../src/coin-flip.service';
 import { AppModule } from '../src/app.module';
 
 describe('coin flip (mock settlement)', () => {
@@ -97,7 +99,6 @@ describe('coin flip outcome persistence and recovery', () => {
   let server: any;
   let pg: Client;
 
-  const schema = process.env.DATABASE_SCHEMA as string;
 
   async function boot() {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
@@ -110,13 +111,31 @@ describe('coin flip outcome persistence and recovery', () => {
   beforeAll(async () => {
     pg = new Client({ connectionString: process.env.DATABASE_URL });
     await pg.connect();
+    await pg.query(`CREATE SCHEMA "${schema}"`);
+    await pg.query(`SET search_path TO "${schema}"`);
     app = await boot();
+    // Record actual transitions of mock escrow pots, even across app restarts.
+    await pg.query(`
+      CREATE TABLE payouts (wager_id uuid NOT NULL);
+      CREATE FUNCTION record_payout() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        INSERT INTO payouts VALUES (NEW.id);
+        RETURN NEW;
+      END $$;
+      CREATE TRIGGER record_payout AFTER UPDATE ON pvp_mock_pots
+        FOR EACH ROW WHEN (NEW.status = 'resolved' AND OLD.status <> 'resolved')
+        EXECUTE FUNCTION record_payout();
+    `);
     server = app.getHttpServer();
   });
 
   afterAll(async () => {
-    await app.close();
-    await pg.end();
+    try {
+      await app?.close();
+      await pg.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    } finally {
+      await pg.end();
+    }
   });
 
   async function login() {
@@ -214,12 +233,10 @@ describe('coin flip outcome persistence and recovery', () => {
     await request(server).post(`/wagers/${id}/accept`).set(...bob.auth).expect(200);
     await request(server).post(`/wagers/${id}/stake`).set(...alice.auth).send({}).expect(200);
 
-    // Simulate the subscriber being absent while the second stake lands.
+    app.get(CoinFlipService).onModuleDestroy();
+    await request(server).post(`/wagers/${id}/stake`).set(...bob.auth).send({}).expect(200);
+    expect(await payoutCount(id)).toBe(0);
     await app.close();
-    await pg.query(
-      `UPDATE wagers SET status = 'funded' WHERE id = $1`,
-      [id],
-    );
     app = await boot();
     server = app.getHttpServer();
 
@@ -230,15 +247,19 @@ describe('coin flip outcome persistence and recovery', () => {
   });
 
   it('does not let a failing flip block the next during recovery', async () => {
-    const first = await createFundedFlip();
-    const second = await createFundedFlip();
-
+    app.get(CoinFlipService).onModuleDestroy();
+    const flips = [await createFundedFlip(), await createFundedFlip()];
+    const [first, second] = flips.sort((a, b) => a.id.localeCompare(b.id));
     await app.close();
-    await pg.query(`UPDATE wagers SET status = 'funded' WHERE id = ANY($1::uuid[])`, [
-      [first.id, second.id],
-    ]);
-    app = await boot();
-    server = app.getHttpServer();
+    const settle = jest.spyOn(WagerService.prototype, 'settle')
+      .mockRejectedValueOnce(new Error('simulated settlement failure'));
+    try {
+      app = await boot();
+      server = app.getHttpServer();
+      expect(settle.mock.calls.map(([id]) => id)).toEqual([first.id, second.id]);
+    } finally {
+      settle.mockRestore();
+    }
 
     const secondSettled = await waitForWager(second.id, second.alice.auth, (w) => w.status === 'won');
     expect(secondSettled.status).toBe('won');

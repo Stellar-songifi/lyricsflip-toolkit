@@ -39,6 +39,13 @@ function createLyricsRepo() {
       ) ?? null,
     createQueryBuilder: () => {
       const qb = {
+        select: () => qb,
+        getRawOne: async () => ({ total: String(rows.length) }),
+        offset: () => qb,
+        getQuery: () => 'SELECT id FROM lyrics',
+        getParameters: () => ({}),
+        where: () => qb,
+        setParameters: () => qb,
         orderBy: () => qb,
         limit: () => qb,
         andWhere: () => qb,

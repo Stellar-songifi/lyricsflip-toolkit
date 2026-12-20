@@ -1,11 +1,15 @@
 import configuration from './configuration';
 
+const fixture = {
+  DB_HOST: 'localhost', DB_PORT: '5432', DB_USERNAME: 'postgres', DB_PASSWORD: 'test', DB_NAME: 'test',
+  JWT_SECRET: 'a'.repeat(48), SEP10_SIGNING_SECRET: 'test-only', CORS_ORIGIN: 'https://app.example.com',
+};
+
 describe('configuration: JWT_SECRET', () => {
   const original = process.env;
 
   beforeEach(() => {
-    process.env = { ...original };
-    process.env.CORS_ORIGIN = 'https://app.example.com';
+    process.env = { ...original, ...fixture };
   });
 
   afterAll(() => {
@@ -44,14 +48,14 @@ describe('configuration', () => {
 
   describe('swaggerEnabled', () => {
     it('defaults to true outside production', () => {
-      process.env = { ...originalEnv, NODE_ENV: 'development' };
+      process.env = { ...originalEnv, ...fixture, NODE_ENV: 'development' };
       delete process.env.SWAGGER_ENABLED;
 
       expect(configuration().swaggerEnabled).toBe(true);
     });
 
     it('defaults to false in production', () => {
-      process.env = { ...originalEnv, NODE_ENV: 'production' };
+      process.env = { ...originalEnv, ...fixture, NODE_ENV: 'production' };
       delete process.env.SWAGGER_ENABLED;
 
       expect(configuration().swaggerEnabled).toBe(false);
@@ -59,7 +63,7 @@ describe('configuration', () => {
 
     it('honours an explicit SWAGGER_ENABLED=true in production', () => {
       process.env = {
-        ...originalEnv,
+        ...originalEnv, ...fixture,
         NODE_ENV: 'production',
         SWAGGER_ENABLED: 'true',
       };
@@ -69,7 +73,7 @@ describe('configuration', () => {
 
     it('honours an explicit SWAGGER_ENABLED=false outside production', () => {
       process.env = {
-        ...originalEnv,
+        ...originalEnv, ...fixture,
         NODE_ENV: 'development',
         SWAGGER_ENABLED: 'false',
       };

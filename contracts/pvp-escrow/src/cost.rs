@@ -146,6 +146,7 @@ fn measure() -> BTreeMap<&'static str, Cost> {
     // Fee-enabled resolution: the winner payout is split with the fee recipient.
     let f = fixture();
     let fee_recipient = Address::generate(&f.env);
+    f.escrow.set_fee(&100, &Some(fee_recipient.clone()));
     f.escrow.open_pot(
         &f.session_id,
         &f.player_a,
@@ -156,9 +157,12 @@ fn measure() -> BTreeMap<&'static str, Cost> {
     );
     f.escrow.stake(&f.session_id, &f.player_a);
     f.escrow.stake(&f.session_id, &f.player_b);
-    f.escrow
-        .resolve_with_fee(&f.session_id, &f.player_a, &fee_recipient, &100);
-    costs.insert("resolve_with_fee", last(&f.env));
+    f.escrow.resolve(&f.session_id, &f.player_a);
+    costs.insert("resolve_fee_enabled", last(&f.env));
+    assert_eq!(
+        token::Client::new(&f.env, &f.token).balance(&fee_recipient),
+        10
+    );
     assert_eq!(f.escrow.get_pot(&f.session_id).status, PotStatus::Resolved);
 
     // Single refund claim after the deadline.

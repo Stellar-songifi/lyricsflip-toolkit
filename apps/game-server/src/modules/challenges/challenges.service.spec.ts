@@ -131,7 +131,7 @@ describe('ChallengesService unique challenge codes', () => {
       expect.stringContaining(persistedCode),
       expect.objectContaining({
         code: persistedCode,
-        url: `lyricsflip://challenge/${persistedCode}`,
+        url: `https://lyricsflip.stellarsongifi.com/challenge/${persistedCode}`,
       }),
     );
   });
@@ -141,12 +141,12 @@ describe('challenges schema', () => {
   it('keeps the unique index on code the insert retry depends on', () => {
     // Without this constraint a colliding insert succeeds as a duplicate code
     // instead of raising 23505, and the retry above never fires.
-    const onCode = getMetadataArgsStorage().indices.find(
+    const onCode = getMetadataArgsStorage().uniques.find(
       (index) => index.target === Challenge && (index.columns as string[]).includes('code'),
     );
 
     expect(onCode).toBeDefined();
-    expect(onCode?.unique).toBe(true);
+    expect(onCode?.name).toBe('UQ_challenges_code');
   });
 });
 

@@ -1367,21 +1367,20 @@ fn upgrade_swaps_the_code_and_keeps_pots_and_funds() {
     assert_eq!(s.token.balance(&s.player_a), START_BALANCE + STAKE);
 }
 
-/// The pinned previous release Wasm used to rehearse an upgrade with live
-/// pots. Point `PVP_ESCROW_PREVIOUS_WASM` at a build of the previous release
-/// (or drop it at `contracts/pvp-escrow/fixtures/previous.wasm`).
+/// Pinned compatible Wasm. CI checks its digest before running this test.
 fn previous_wasm() -> std::vec::Vec<u8> {
-    let path = std::env::var("PVP_ESCROW_PREVIOUS_WASM")
-        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/previous.wasm").into());
-    std::fs::read(&path).unwrap_or_else(|_| {
-        panic!(
-            "{path} is missing: set PVP_ESCROW_PREVIOUS_WASM to a pinned previous pvp-escrow Wasm"
+    let path = std::env::var("PVP_ESCROW_PREVIOUS_WASM").unwrap_or_else(|_| {
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/upgrade/pvp_escrow_previous.wasm"
         )
-    })
+        .into()
+    });
+    std::fs::read(&path).unwrap_or_else(|err| panic!("Cannot read {path}: {err}"))
 }
 
 #[test]
-#[ignore = "needs the pinned previous Wasm and the release Wasm; CI runs it after building both"]
+#[ignore = "needs the pinned previous Wasm and the release Wasm; CI verifies the fixture before testing"]
 fn upgrade_rehearsal_settles_pots_created_by_the_previous_wasm() {
     let env = Env::default();
     env.mock_all_auths();
@@ -1401,15 +1400,8 @@ fn upgrade_rehearsal_settles_pots_created_by_the_previous_wasm() {
     let token = token::Client::new(&env, &sac.address());
 
     // Deploy the previous release and create representative pots with it.
-    let previous_hash = env
-        .deployer()
-        .upload_contract_wasm(previous_wasm().as_slice());
-    let contract_id = env
-        .deployer()
-        .with_current_contract(BytesN::from_array(&env, &[0u8; 32]))
-        .deployed_address();
-    let _ = contract_id;
-    let contract_id = env.register(PvpEscrow, (&admin, &resolver, &sac.address()));
+    let previous = previous_wasm();
+    let contract_id = env.register(previous.as_slice(), (&admin, &resolver, &sac.address()));
     let escrow = PvpEscrowClient::new(&env, &contract_id);
 
     let open_id = BytesN::from_array(&env, &[11u8; 16]);

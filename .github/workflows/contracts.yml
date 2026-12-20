@@ -98,6 +98,11 @@ jobs:
       - name: cargo test
         run: cargo test --workspace
 
+      - name: Verify pinned upgrade fixture
+        working-directory: contracts/pvp-escrow/fixtures/upgrade
+        run: |
+          jq -r '.wasmSha256 + "  " + .wasmPath' previous-wasm.json | sha256sum --check
+
       - name: Resource-cost gate and Wasm-based tests
         # Runs the #[ignore]d tests that need the release Wasm built above:
         # the per-operation cost gate against pvp-escrow/cost-baseline.txt

@@ -69,31 +69,20 @@ those pots to settlement.
 
 ### Pinned previous Wasm
 
-The fixture never builds the old contract from a moving branch. It uses one
-artifact, recorded in `contracts/pvp-escrow/fixtures/upgrade/previous-wasm.json`:
-
-| Field | Meaning |
-|---|---|
-| `sourceCommit` | full 40-character commit SHA of the previous release |
-| `wasmSha256` | SHA-256 of the exact `.wasm` bytes the fixture deploys |
-| `wasmPath` | path of the checked-in artifact, or `null` when it is fetched |
-| `fetchUrl` | release asset URL used when the artifact is not checked in |
-
-The artifact is **checked in** at
-`contracts/pvp-escrow/fixtures/upgrade/pvp_escrow_previous.wasm` (a few hundred
-KB, so it stays in the repo and the fixture runs offline). If the file is
-missing, the fixture fetches `fetchUrl` and verifies it against `wasmSha256`
-before deploying; a mismatch fails the test rather than silently testing a
-different contract. Bumping the pin is a deliberate commit that updates
-`sourceCommit`, `wasmSha256` and the artifact together, and the PR must state
-which storage-compatibility boxes above the new release ticks.
-
-The fixture asserts the pin before it does anything else:
+The fixture in `contracts/pvp-escrow/fixtures/upgrade/` is a compatible
+0.3.0 build. CI checks its SHA-256 against `previous-wasm.json` before the
+upgrade rehearsal. To reproduce it, use the recorded Rust toolchain in a clean
+checkout of the recorded source commit and run from `contracts/`:
 
 ```sh
-sha256sum contracts/pvp-escrow/fixtures/upgrade/pvp_escrow_previous.wasm
-# must equal wasmSha256 in previous-wasm.json
+cargo build --locked -p pvp-escrow --target wasm32v1-none --release
+sha256sum target/wasm32v1-none/release/pvp_escrow.wasm
 ```
+
+The initial pin and the current release have identical executable code. The
+fixture remains fixed as the contract evolves. Update the source commit,
+toolchain, digest and Wasm together after reviewing storage compatibility.
+For local experiments, `PVP_ESCROW_PREVIOUS_WASM` overrides the fixture path.
 
 ### Seeded in-flight pots
 
@@ -117,7 +106,7 @@ the fixture asserts the contract balance returns to zero.
 Run it with:
 
 ```sh
-cargo test -p pvp-escrow --test upgrade_fixture
+cargo test -p pvp-escrow upgrade_rehearsal -- --ignored
 ```
 
 ### 1. Pre-upgrade checklist

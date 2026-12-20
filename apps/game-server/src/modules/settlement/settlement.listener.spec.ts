@@ -4,12 +4,11 @@ import { GameMode } from '../game/entities/game-session.entity';
 jest.mock('@lyricsflip-toolkit/server', () => ({
   WagerStatus: { WON: 'won', REFUNDED: 'refunded', FAILED: 'failed' },
 }));
-jest.mock('@lyricsflip-toolkit/server', () => ({}));
 
 describe('SettlementListener', () => {
   const wagers = { settleMatch: jest.fn() };
   const games = { activate: jest.fn(), cancel: jest.fn() };
-  const metrics = { observeSettlement: jest.fn() };
+  const metrics = { observeSettlementStage: jest.fn(), observeSettlement: jest.fn() };
   const listener = new SettlementListener(wagers as never, games as never, metrics as never);
 
   beforeEach(() => jest.resetAllMocks());

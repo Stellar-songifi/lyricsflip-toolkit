@@ -33,10 +33,23 @@ describe('GameGateway (issue #29)', () => {
     gateway = new GameGateway(mockGameService, mockJwtService, { get: () => "" } as never);
   });
 
+  it('disconnects a participant whose token has expired', async () => {
+    const client: any = {
+      data: { exp: 1, userId: 'user-player-1' },
+      emit: jest.fn(),
+      disconnect: jest.fn(),
+    };
+    await expect(gateway.handleGetSession({ sessionId: 'session-123' }, client)).rejects.toThrow(
+      'Unauthorized',
+    );
+    expect(client.disconnect).toHaveBeenCalledWith(true);
+  });
+
   it('allows a participant to call getSession', async () => {
     const client: any = {
-      data: { userId: 'user-player-1' },
+      data: { exp: Math.floor(Date.now() / 1000) + 60, userId: 'user-player-1' },
       emit: jest.fn(),
+      disconnect: jest.fn(),
     };
     const session = await gateway.handleGetSession({ sessionId: 'session-123' }, client);
     expect(session).toEqual(mockSession);
@@ -45,8 +58,9 @@ describe('GameGateway (issue #29)', () => {
 
   it('throws WsException when non-participant calls getSession', async () => {
     const client: any = {
-      data: { userId: 'eavesdropper' },
+      data: { exp: Math.floor(Date.now() / 1000) + 60, userId: 'eavesdropper' },
       emit: jest.fn(),
+      disconnect: jest.fn(),
     };
     await expect(gateway.handleGetSession({ sessionId: 'session-123' }, client)).rejects.toThrow(
       WsException,
@@ -56,8 +70,9 @@ describe('GameGateway (issue #29)', () => {
 
   it('throws WsException when non-participant calls requestLyric', async () => {
     const client: any = {
-      data: { userId: 'eavesdropper' },
+      data: { exp: Math.floor(Date.now() / 1000) + 60, userId: 'eavesdropper' },
       emit: jest.fn(),
+      disconnect: jest.fn(),
       join: jest.fn(),
     };
     await expect(gateway.handleRequestLyric({ sessionId: 'session-123' }, client)).rejects.toThrow(

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Column, DataSource, Entity, PrimaryGeneratedColumn } from 'typeorm';
 import { createAppDataSource } from './data-source';
 import { detectSchemaDrift, formatSchemaDrift, tableForQuery } from './schema-drift';
@@ -12,23 +13,41 @@ import { detectSchemaDrift, formatSchemaDrift, tableForQuery } from './schema-dr
 describe('schema drift', () => {
   const originalEnv = process.env;
 
-  beforeAll(() => {
+  const schema = 'drift_' + randomUUID().replace(/-/g, '');
+  const isolated = { schema, extra: { options: '-c search_path=' + schema } };
+  let database: DataSource;
+  beforeAll(async () => {
     process.env = {
       ...originalEnv,
       NODE_ENV: 'test',
       JWT_SECRET: originalEnv.JWT_SECRET ?? 'schema-drift-test-secret',
     };
-  });
+    database = await createAppDataSource().initialize();
+    await database.query(`CREATE SCHEMA "${schema}"`);
+    const source = createAppDataSource().setOptions(isolated);
+    await source.initialize();
+    try {
+      await source.runMigrations();
+    } finally {
+      await source.destroy();
+    }
+  }, 30000);
 
-  afterAll(() => {
+  afterAll(async () => {
+    if (database?.isInitialized) {
+      try {
+        await database.query(`DROP SCHEMA "${schema}" CASCADE`);
+      } finally {
+        await database.destroy();
+      }
+    }
     process.env = originalEnv;
   });
 
   it('reports no pending DDL after running the committed migrations', async () => {
-    const dataSource = createAppDataSource();
+    const dataSource = createAppDataSource().setOptions(isolated);
     await dataSource.initialize();
     try {
-      await dataSource.runMigrations();
       const drift = await detectSchemaDrift(dataSource);
       expect(drift).toEqual([]);
     } finally {
@@ -48,6 +67,7 @@ describe('schema drift', () => {
 
     const drifted = new DataSource({
       ...createAppDataSource().options,
+      ...isolated,
       entities: [DriftedGameSession],
       synchronize: false,
     });

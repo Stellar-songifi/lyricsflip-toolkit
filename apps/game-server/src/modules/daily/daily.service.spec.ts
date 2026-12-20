@@ -69,7 +69,7 @@ function setupLeaderboard(rows: Array<{ userId: string; username: string; points
     groupBy: () => qb,
     addGroupBy: () => qb,
     orderBy: (col: string, dir: string) => {
-      calls.orderBy.push([col, dir]);
+      calls.orderBy = [[col, dir]];
       return qb;
     },
     addOrderBy: (col: string, dir: string) => {
@@ -80,7 +80,14 @@ function setupLeaderboard(rows: Array<{ userId: string; username: string; points
       calls.limit = n;
       return qb;
     },
-    getRawMany: async () => rows,
+    getRawMany: async () => [...rows].sort((a, b) => {
+      for (const [column, direction] of calls.orderBy) {
+        const key = column.split('.').pop() as keyof typeof a;
+        const order = a[key] < b[key] ? -1 : a[key] > b[key] ? 1 : 0;
+        if (order) return direction === 'ASC' ? order : -order;
+      }
+      return 0;
+    }).slice(0, calls.limit),
   };
   const attempts = { createQueryBuilder: jest.fn(() => qb) };
   const service = new DailyService(

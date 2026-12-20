@@ -229,9 +229,14 @@ export class ChallengesService {
    * host discovers it by polling `getByCode`.
    */
   async accept(code: string, joinerUserId: string): Promise<AcceptChallengeResult> {
-    const challenge = await this.expireIfDue(await this.loadByCode(code));
+    const challenge = await this.loadByCode(code);
 
-    if (challenge.status === ChallengeStatus.EXPIRED) {
+    // Avoid saving a stale pending row over a concurrent claim. The transaction
+    // below checks the deadline again against the database clock.
+    if (
+      challenge.status === ChallengeStatus.EXPIRED ||
+      (challenge.status === ChallengeStatus.PENDING && challenge.expiresAt <= new Date())
+    ) {
       throw new BadRequestException('This challenge has expired');
     }
     if (challenge.status === ChallengeStatus.CANCELLED) {

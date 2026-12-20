@@ -12,6 +12,7 @@ describe('SettlementSweeperService (issue #30)', () => {
       settleMatch: jest.fn(),
     };
     mockGames = {
+      activate: jest.fn(),
       cancel: jest.fn().mockResolvedValue(undefined),
     };
     mockRunner = {
@@ -44,7 +45,7 @@ describe('SettlementSweeperService (issue #30)', () => {
       if (sql.includes('pg_try_advisory_lock')) {
         return Promise.resolve([{ locked: true }]);
       }
-      if (sql.includes('SELECT s.id')) {
+      if (sql.includes("s.status = 'finished'")) {
         return Promise.resolve([
           {
             id: 'session-1',
@@ -74,7 +75,7 @@ describe('SettlementSweeperService (issue #30)', () => {
       if (sql.includes('pg_try_advisory_lock')) {
         return Promise.resolve([{ locked: true }]);
       }
-      if (sql.includes('SELECT s.id')) {
+      if (sql.includes("s.status = 'finished'")) {
         return Promise.resolve([
           {
             id: 'session-2',
@@ -99,7 +100,7 @@ describe('SettlementSweeperService (issue #30)', () => {
       if (sql.includes('pg_try_advisory_lock')) {
         return Promise.resolve([{ locked: true }]);
       }
-      if (sql.includes('SELECT s.id')) {
+      if (sql.includes("s.status = 'finished'")) {
         callCount++;
         // First run returns 1 stuck session; second run returns 0 (already settled)
         if (callCount === 1) {
@@ -130,7 +131,7 @@ describe('SettlementSweeperService (issue #30)', () => {
       if (sql.includes('pg_try_advisory_lock')) {
         return Promise.resolve([{ locked: true }]);
       }
-      if (sql.includes(`s.status = 'waiting'`)) {
+      if (sql.includes("w.status IN ('cancelled'")) {
         return Promise.resolve([{ id: 'session-3', cursorUpdatedAt: '2026-01-01T00:00:00.000000Z' }]);
       }
       return Promise.resolve([]);
