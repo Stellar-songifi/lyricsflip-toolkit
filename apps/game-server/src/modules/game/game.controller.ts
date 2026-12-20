@@ -29,8 +29,8 @@ export class GameController {
     return this.gameService.createSession(userId, dto.mode, {
       genre: dto.genre,
       decade: dto.decade,
+      maxPlayers: dto.maxPlayers,
     });
-    return this.gameService.createSession(userId, dto.mode, { maxPlayers: dto.maxPlayers });
   }
 
   @Post('sessions/:id/join')

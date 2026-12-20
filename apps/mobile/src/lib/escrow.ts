@@ -39,7 +39,8 @@ export class EscrowUnavailableError extends Error {
 export async function getEscrowContext(api: Api): Promise<EscrowContext> {
   if (!PVP_ESCROW_CONTRACT_ID) {
     throw new EscrowUnavailableError(
-      'Reclaiming a stake is not available (escrow contract is not configured).',
+      'Escrow contract is not configured. Set EXPO_PUBLIC_PVP_ESCROW_CONTRACT_ID to the deployed ' +
+        'pvp-escrow contract id for your testnet deployment (see apps/mobile/.env.example).',
     );
   }
 
