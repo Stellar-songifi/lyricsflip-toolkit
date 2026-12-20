@@ -1222,6 +1222,97 @@ fn only_the_admin_can_set_the_fee() {
     assert_eq!(s.escrow.get_config().fee_bps, 0);
 }
 
+#[test]
+fn pots_snapshot_fee_terms_when_they_open() {
+    let s = Setup::new();
+    let treasury_1 = Address::generate(&s.env);
+    let treasury_2 = Address::generate(&s.env);
+    let minter = token::StellarAssetClient::new(&s.env, &s.token.address);
+    minter.mint(&s.player_a, &START_BALANCE);
+    minter.mint(&s.player_b, &START_BALANCE);
+
+    s.escrow.set_fee(&250, &Some(treasury_1.clone()));
+    s.open();
+    let second = BytesN::from_array(&s.env, &[8u8; 16]);
+    s.escrow.set_fee(&500, &Some(treasury_2.clone()));
+    s.escrow.open_pot(
+        &second,
+        &s.player_a,
+        &s.player_b,
+        &s.token.address,
+        &STAKE,
+        &TIMEOUT,
+    );
+
+    let first_terms = s.escrow.get_pot_terms(&s.session_id);
+    assert_eq!(first_terms.version, POT_TERMS_VERSION);
+    assert_eq!(first_terms.fee_bps, 250);
+    assert_eq!(first_terms.fee_recipient, Some(treasury_1.clone()));
+    let second_terms = s.escrow.get_pot_terms(&second);
+    assert_eq!(second_terms.version, POT_TERMS_VERSION);
+    assert_eq!(second_terms.fee_bps, 500);
+    assert_eq!(second_terms.fee_recipient, Some(treasury_2.clone()));
+
+    for session in [&s.session_id, &second] {
+        s.escrow.stake(session, &s.player_a);
+        s.escrow.stake(session, &s.player_b);
+    }
+    s.escrow.resolve(&s.session_id, &s.player_a);
+    s.escrow.resolve(&second, &s.player_b);
+
+    assert_eq!(s.token.balance(&treasury_1), 25);
+    assert_eq!(s.token.balance(&treasury_2), 50);
+    assert_eq!(s.token.balance(&s.player_a), 1_975);
+    assert_eq!(s.token.balance(&s.player_b), 1_950);
+    assert_eq!(s.escrow_balance(), 0);
+}
+
+#[test]
+fn legacy_pots_without_a_terms_snapshot_use_current_config() {
+    let s = Setup::new();
+    let treasury = Address::generate(&s.env);
+    s.open_and_stake_both();
+    s.escrow.set_fee(&500, &Some(treasury.clone()));
+
+    // Simulate a pot stored by a release before terms snapshots existed.
+    let escrow_address = s.escrow.address.clone();
+    s.env.as_contract(&escrow_address, || {
+        s.env
+            .storage()
+            .persistent()
+            .remove(&DataKey::PotTerms(s.session_id.clone()));
+    });
+
+    let pot = s.escrow.get_pot(&s.session_id);
+    assert_eq!(pot.status, PotStatus::Staked);
+    let terms = s.escrow.get_pot_terms(&s.session_id);
+    assert_eq!(terms.version, 0);
+    assert_eq!(terms.fee_bps, 500);
+    assert_eq!(terms.fee_recipient, Some(treasury.clone()));
+
+    s.escrow.resolve(&s.session_id, &s.player_a);
+
+    assert_eq!(s.token.balance(&treasury), 50);
+    assert_eq!(s.token.balance(&s.player_a), START_BALANCE + STAKE - 50);
+    assert_eq!(s.escrow_balance(), 0);
+}
+
+#[test]
+fn fee_changes_after_open_do_not_alter_the_snapshot() {
+    let s = Setup::new();
+    let treasury = Address::generate(&s.env);
+    s.escrow.set_fee(&250, &Some(treasury.clone()));
+    s.open_and_stake_both();
+    s.escrow.set_fee(&0, &None);
+
+    assert_eq!(s.escrow.get_pot_terms(&s.session_id).fee_bps, 250);
+    s.escrow.resolve(&s.session_id, &s.player_b);
+
+    assert_eq!(s.token.balance(&treasury), 25);
+    assert_eq!(s.token.balance(&s.player_b), START_BALANCE + STAKE - 25);
+    assert_eq!(s.escrow_balance(), 0);
+}
+
 // --- pause (#73) ----------------------------------------------------------
 
 #[test]

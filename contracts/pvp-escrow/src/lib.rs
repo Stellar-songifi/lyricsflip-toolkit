@@ -43,6 +43,8 @@ pub const MAX_STAKE_AMOUNT: i128 = i128::MAX / 2;
 /// Most tokens the allowlist can hold. It lives in instance storage, which
 /// every call loads, so it has to stay small.
 pub const MAX_ALLOWED_TOKENS: u32 = 20;
+/// Version written to each pot's stored fee-terms snapshot (`PotTerms`).
+pub const POT_TERMS_VERSION: u32 = 1;
 
 #[contracttype]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -70,6 +72,18 @@ pub struct Pot {
     /// accepted, and each player may reclaim their own stake with
     /// `claim_refund` without the resolver.
     pub deadline_ledger: u32,
+}
+
+/// Fee terms captured when a pot opens, so a later `set_fee` cannot change
+/// what that pot pays out.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PotTerms {
+    /// `POT_TERMS_VERSION` for snapshotted terms; `0` for a legacy pot that
+    /// was opened before snapshots existed and falls back to current config.
+    pub version: u32,
+    pub fee_bps: u32,
+    pub fee_recipient: Option<Address>,
 }
 
 #[contracttype]
@@ -105,6 +119,8 @@ pub enum DataKey {
     FeeRecipient,
     /// Set while the admin has paused new matches (`pause`).
     Paused,
+    /// Versioned fee terms snapshot for a pot, written by `open_pot`.
+    PotTerms(BytesN<16>),
 }
 
 #[contracterror]
@@ -482,6 +498,12 @@ impl PvpEscrow {
             status: PotStatus::Open,
             deadline_ledger: env.ledger().sequence() + timeout_ledgers,
         };
+        let (fee_bps, fee_recipient) = Self::fee(&env);
+        let terms = PotTerms {
+            version: POT_TERMS_VERSION,
+            fee_bps,
+            fee_recipient: if fee_bps == 0 { None } else { fee_recipient },
+        };
         PotOpened {
             session_id: session_id.clone(),
             player_a: pot.player_a.clone(),
@@ -493,6 +515,7 @@ impl PvpEscrow {
         .publish(&env);
 
         Self::save_pot(&env, &session_id, &pot);
+        Self::save_pot_terms(&env, &session_id, &terms);
         Ok(())
     }
 
@@ -564,7 +587,9 @@ impl PvpEscrow {
             .stake_amount
             .checked_mul(2)
             .ok_or(Error::InvalidStakeAmount)?;
-        let (fee_bps, fee_recipient) = Self::fee(&env);
+        let terms = Self::effective_pot_terms(&env, &session_id)?;
+        let fee_bps = terms.fee_bps;
+        let fee_recipient = terms.fee_recipient;
         // Floor division: any remainder goes to the winner, so payout + fee is
         // exactly pot_total and nothing is left in the contract.
         let fee = match fee_recipient {
@@ -693,6 +718,14 @@ impl PvpEscrow {
         Self::load_pot(&env, &session_id)
     }
 
+    /// Reads the fee terms that apply to a pot. New pots return the snapshot
+    /// captured by `open_pot`; legacy pots without a snapshot return version 0
+    /// with the current configuration, which is the fallback `resolve` uses.
+    pub fn get_pot_terms(env: Env, session_id: BytesN<16>) -> Result<PotTerms, Error> {
+        Self::load_pot(&env, &session_id)?;
+        Self::effective_pot_terms(&env, &session_id)
+    }
+
     /// Reads the contract configuration, so an operator can check a
     /// deployment against what the game server expects.
     pub fn get_config(env: Env) -> Result<Config, Error> {
@@ -786,6 +819,32 @@ impl PvpEscrow {
         env.storage()
             .persistent()
             .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+    }
+
+    fn save_pot_terms(env: &Env, session_id: &BytesN<16>, terms: &PotTerms) {
+        let key = DataKey::PotTerms(session_id.clone());
+        env.storage().persistent().set(&key, terms);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+    }
+
+    /// The terms stored for a pot, or the legacy fallback (version 0 with the
+    /// current configuration) for pots opened before snapshots existed.
+    fn effective_pot_terms(env: &Env, session_id: &BytesN<16>) -> Result<PotTerms, Error> {
+        let key = DataKey::PotTerms(session_id.clone());
+        if let Some(terms) = env.storage().persistent().get(&key) {
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+            return Ok(terms);
+        }
+        let (fee_bps, fee_recipient) = Self::fee(env);
+        Ok(PotTerms {
+            version: 0,
+            fee_bps,
+            fee_recipient: if fee_bps == 0 { None } else { fee_recipient },
+        })
     }
 
     fn extend_instance(env: &Env) {

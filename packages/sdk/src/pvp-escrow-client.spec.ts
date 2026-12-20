@@ -107,6 +107,38 @@ describe('PvpEscrowClient', () => {
     });
   });
 
+  describe('getPotTerms', () => {
+    it('decodes the snapshot terms stored for a pot', async () => {
+      const feeRecipient = Keypair.random().publicKey();
+      const read = jest.spyOn(rpc, 'read').mockResolvedValue({
+        version: 1,
+        fee_bps: 250,
+        fee_recipient: feeRecipient,
+      });
+      await expect(client.getPotTerms(potId)).resolves.toEqual({
+        version: 1,
+        feeBps: 250,
+        feeRecipient,
+      });
+      expect(read).toHaveBeenCalledWith(CONTRACT, 'get_pot_terms', [potIdToScVal(potId)]);
+      read.mockRestore();
+    });
+
+    it('reads legacy pots as version 0 with no fee recipient when the fee is off', async () => {
+      const read = jest.spyOn(rpc, 'read').mockResolvedValue({
+        version: 0,
+        fee_bps: 0,
+        fee_recipient: null,
+      });
+      await expect(client.getPotTerms(potId)).resolves.toEqual({
+        version: 0,
+        feeBps: 0,
+        feeRecipient: null,
+      });
+      read.mockRestore();
+    });
+  });
+
   describe('potIdToScVal', () => {
     it('encodes a UUID as its 16 raw bytes', () => {
       const value = potIdToScVal('00112233-4455-6677-8899-aabbccddeeff');
