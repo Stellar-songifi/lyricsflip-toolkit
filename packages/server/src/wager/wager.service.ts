@@ -143,6 +143,8 @@ export class WagerService {
     @Inject(ESCROW_GATEWAY) private readonly escrow: EscrowGateway,
     private readonly walletLinks: WalletLinkService,
     @Inject(PVP_SETTLEMENT_OPTIONS) private readonly options: PvpSettlementOptions,
+    private readonly clock: () => number = () => Date.now(),
+    private readonly random: () => number = () => Math.random(),
   ) {
     // Every decision here reads the row it just wrote: never read a replica.
     this.wagers = primaryRepository(wagers);
@@ -151,6 +153,9 @@ export class WagerService {
 
   private readonly wagers: Repository<Wager>;
   private readonly audit: Repository<WagerAudit>;
+  /** Injectable clock and randomness so retry timing is deterministic in tests. */
+  private readonly clock: () => number;
+  private readonly random: () => number;
 
   // --- proposing and accepting --------------------------------------------
 
@@ -782,11 +787,18 @@ export class WagerService {
    * Wagers the background sweep should look at, oldest due first: those whose
    * scheduled `nextAttemptAt` has passed, and those never scheduled that have
    * been untouched since `olderThan`.
+   *
+   * Rows are ordered by their effective due time — `nextAttemptAt` when
+   * scheduled, otherwise `createdAt` — with `id` as a deterministic tie-break.
+   * Ordering by `nextAttemptAt NULLS FIRST` let sustained arrivals of
+   * unscheduled work starve overdue scheduled settlements; the effective due
+   * time interleaves both kinds by when they actually became due. Future
+   * retries (`nextAttemptAt > now`) remain excluded by the WHERE clause.
    */
   async findNeedingAttention(olderThan: Date, limit = 100): Promise<Wager[]> {
     return this.needingAttention(olderThan)
-      .orderBy('w.nextAttemptAt', 'ASC', 'NULLS FIRST')
-      .addOrderBy('w.updatedAt', 'ASC')
+      .orderBy('COALESCE(w.nextAttemptAt, w.createdAt)', 'ASC')
+      .addOrderBy('w.id', 'ASC')
       .take(limit)
       .getMany();
   }
@@ -804,7 +816,7 @@ export class WagerService {
       })
       .andWhere(
         '((w.nextAttemptAt IS NULL AND w.updatedAt <= :olderThan) OR w.nextAttemptAt <= :now)',
-        { olderThan, now: new Date() },
+        { olderThan, now: new Date(this.clock()) },
       );
   }
 
@@ -989,13 +1001,22 @@ export class WagerService {
     return this.findById(wager.id);
   }
 
-  /** Exponential backoff with jitter, based on the attempt count. */
+  /**
+   * Exponential backoff with jitter, based on the attempt count.
+   *
+   * `maxDelayMs` is a hard ceiling: the exponential base is capped at the
+   * maximum, and jitter is drawn from the remaining headroom
+   * (`maxMs - base`) rather than added on top of the capped delay. Earlier
+   * attempts still spread across a range of times, while every sampled delay
+   * stays within the configured cap.
+   */
   private nextAttemptAt(attempts: number): Date {
     const baseMs = this.options.reconcile?.baseDelayMs ?? DEFAULTS.reconcileBaseDelayMs;
     const maxMs = this.options.reconcile?.maxDelayMs ?? DEFAULTS.reconcileMaxDelayMs;
     const exponential = Math.min(maxMs, baseMs * 2 ** Math.max(0, attempts - 1));
-    const jitter = Math.random() * exponential * 0.5;
-    return new Date(Date.now() + exponential + jitter);
+    const headroom = Math.max(0, maxMs - exponential);
+    const jitter = this.random() * headroom;
+    return new Date(this.clock() + exponential + jitter);
   }
 
   private async finish(wager: Wager, status: WagerStatus.WON | WagerStatus.REFUNDED): Promise<Wager> {
@@ -1087,13 +1108,13 @@ export class WagerService {
 
   private acceptWindowPassed(wager: Wager): boolean {
     const windowMs = (this.options.acceptWindowSeconds ?? DEFAULTS.acceptWindowSeconds) * 1000;
-    return wager.createdAt.getTime() + windowMs < Date.now();
+    return wager.createdAt.getTime() + windowMs < this.clock();
   }
 
   private stakeWindowPassed(wager: Wager): boolean {
     if (!wager.acceptedAt) return false;
     const windowMs = (this.options.stakeWindowSeconds ?? DEFAULTS.stakeWindowSeconds) * 1000;
-    return wager.acceptedAt.getTime() + windowMs < Date.now();
+    return wager.acceptedAt.getTime() + windowMs < this.clock();
   }
 
   /** Tells the host app. A throwing handler never undoes the status change. */
