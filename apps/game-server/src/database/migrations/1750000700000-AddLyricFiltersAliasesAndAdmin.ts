@@ -9,14 +9,14 @@ export class AddLyricFiltersAliasesAndAdmin1750000700000 implements MigrationInt
         ADD "aliases" text array NOT NULL DEFAULT '{}',
         ADD "retiredAt" TIMESTAMP WITH TIME ZONE
     `);
-    // roundStartedAt and roundSeconds are on the entity but had no migration.
+    // roundStartedAt and roundSeconds are owned by
+    // AddRoundDeadlineToGameSessions1750000650000; this migration only adds
+    // the lyric filter columns.
     await queryRunner.query(`
       ALTER TABLE "game_sessions"
         ADD "genre" character varying,
         ADD "decade" integer,
-        ADD "currentLyricShownAt" TIMESTAMP WITH TIME ZONE,
-        ADD COLUMN IF NOT EXISTS "roundStartedAt" TIMESTAMP WITH TIME ZONE,
-        ADD COLUMN IF NOT EXISTS "roundSeconds" integer NOT NULL DEFAULT 20
+        ADD "currentLyricShownAt" TIMESTAMP WITH TIME ZONE
     `);
     await queryRunner.query(`ALTER TABLE "users" ADD "tokenVersion" integer NOT NULL DEFAULT 0`);
   }
@@ -27,9 +27,7 @@ export class AddLyricFiltersAliasesAndAdmin1750000700000 implements MigrationInt
       ALTER TABLE "game_sessions"
         DROP COLUMN "genre",
         DROP COLUMN "decade",
-        DROP COLUMN "currentLyricShownAt",
-        DROP COLUMN "roundStartedAt",
-        DROP COLUMN "roundSeconds"
+        DROP COLUMN "currentLyricShownAt"
     `);
     await queryRunner.query(`ALTER TABLE "lyrics" DROP COLUMN "aliases", DROP COLUMN "retiredAt"`);
   }

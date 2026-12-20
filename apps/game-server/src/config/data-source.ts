@@ -7,6 +7,7 @@ import { GameSession } from '../modules/game/entities/game-session.entity';
 import { Notification } from '../modules/notifications/entities/notification.entity';
 import { Challenge } from '../modules/challenges/entities/challenge.entity';
 import { PushToken } from '../modules/push/push-token.entity';
+import { PushReceipt } from '../modules/push/push-receipt.entity';
 import { DailyChallenge } from '../modules/daily/entities/daily-challenge.entity';
 import { DailyAttempt } from '../modules/daily/entities/daily-attempt.entity';
 import { PVP_ENTITIES, PVP_MIGRATIONS } from '@lyricsflip-toolkit/server';
@@ -30,6 +31,7 @@ export const AppDataSource = new DataSource({
     Notification,
     Challenge,
     PushToken,
+    PushReceipt,
     DailyChallenge,
     DailyAttempt,
     ...PVP_ENTITIES,
