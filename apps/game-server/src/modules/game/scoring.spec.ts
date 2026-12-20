@@ -20,6 +20,35 @@ describe('classifyGuess', () => {
   });
 });
 
+describe('minimum partial-match length (issue #300)', () => {
+  it('scores distinct one-letter answers as a miss', () => {
+    expect(classifyGuess('a', 'b')).toBe(GuessOutcome.MISS);
+    expect(classifyGuess('x', 'y')).toBe(GuessOutcome.MISS);
+    expect(scoreGuess('a', 'b', Difficulty.EASY, 0).points).toBe(0);
+  });
+
+  it('keeps an exact short title correct', () => {
+    expect(classifyGuess('Я', 'я')).toBe(GuessOutcome.CORRECT);
+    expect(classifyGuess('夜', '夜')).toBe(GuessOutcome.CORRECT);
+    expect(classifyGuess('Up', 'up')).toBe(GuessOutcome.CORRECT);
+  });
+
+  it('awards partial credit for a one-edit five-letter answer', () => {
+    expect(classifyGuess('Thrif', 'Thrift')).toBe(GuessOutcome.PARTIAL);
+    expect(classifyGuess('Гории', 'Горит')).toBe(GuessOutcome.PARTIAL);
+    expect(classifyGuess('夜に駆けろ', '夜に駆ける')).toBe(GuessOutcome.PARTIAL);
+    expect(classifyGuess('حبكم', 'حبكن')).toBe(GuessOutcome.PARTIAL);
+  });
+
+  it('refuses near-miss credit below the threshold, in any script', () => {
+    // Four code points: one edit is 25% of the target, above the 20% ratio.
+    expect(classifyGuess('Гори', 'Горь')).toBe(GuessOutcome.MISS);
+    expect(classifyGuess('夜に駆', '夜に走')).toBe(GuessOutcome.MISS);
+    expect(classifyGuess('حبك', 'حبى')).toBe(GuessOutcome.MISS);
+    expect(classifyGuess('ab', 'ac')).toBe(GuessOutcome.MISS);
+  });
+});
+
 describe('scoreGuess', () => {
   it('awards 100 points for a correct easy guess with no streak', () => {
     const result = scoreGuess('Thrift Shop', 'Thrift Shop', Difficulty.EASY, 0);

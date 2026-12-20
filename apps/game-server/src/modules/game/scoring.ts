@@ -38,6 +38,14 @@ const FEATURED_SUFFIX = /(?:\s+|\s*[([]\s*)(?:ft|feat|featuring)(?:\.\s*|\s+).*$
 const PARTIAL_MATCH_RATIO = 0.2;
 
 /**
+ * Shortest target (in code points, after normalisation) that can earn partial
+ * credit. Below this, `ceil(length * 0.2)` would allow a one-edit near miss on
+ * a one- or two-letter title, so unrelated short answers would score. Exact
+ * matches are unaffected and still count as correct at any length.
+ */
+export const MIN_PARTIAL_MATCH_LENGTH = 5;
+
+/**
  * Lowercases, folds Latin diacritics ("Beyoncé" → "beyonce") and keeps letters
  * and digits from every script, so "Гори", "夜に駆ける" and Arabic titles stay
  * answerable. Emoji count as symbols too, so an all-emoji title still matches
@@ -79,7 +87,11 @@ function levenshtein(left: string, right: string): number {
 }
 
 function isNearMiss(guess: string, target: string): boolean {
-  const allowedDistance = Math.ceil(Array.from(target).length * PARTIAL_MATCH_RATIO);
+  const length = Array.from(target).length;
+  if (length < MIN_PARTIAL_MATCH_LENGTH) {
+    return false;
+  }
+  const allowedDistance = Math.ceil(length * PARTIAL_MATCH_RATIO);
   return levenshtein(guess, target) <= allowedDistance;
 }
 

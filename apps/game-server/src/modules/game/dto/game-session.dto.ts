@@ -167,3 +167,16 @@ export class MatchHistoryEntryDto {
   @ApiProperty({ description: "The caller's points.", example: 120 })
   score: number;
 }
+/** One page of open rooms, as `GET /game/rooms` returns it. */
+export class OpenRoomsPageResponseDto {
+  @ApiProperty({ type: [OpenRoomResponseDto] })
+  rooms: OpenRoomResponseDto[];
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: 'Pass as `cursor` to fetch the next page; null on the last page.',
+  })
+  nextCursor: string | null;
+}
+
