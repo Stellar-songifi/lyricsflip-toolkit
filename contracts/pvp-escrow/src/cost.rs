@@ -156,7 +156,8 @@ fn measure() -> BTreeMap<&'static str, Cost> {
     );
     f.escrow.stake(&f.session_id, &f.player_a);
     f.escrow.stake(&f.session_id, &f.player_b);
-    f.escrow.resolve_with_fee(&f.session_id, &f.player_a, &fee_recipient, &100);
+    f.escrow
+        .resolve_with_fee(&f.session_id, &f.player_a, &fee_recipient, &100);
     costs.insert("resolve_with_fee", last(&f.env));
     assert_eq!(f.escrow.get_pot(&f.session_id).status, PotStatus::Resolved);
 

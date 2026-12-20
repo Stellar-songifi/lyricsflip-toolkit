@@ -3,6 +3,7 @@ import {
   CreateDateColumn,
   Entity,
   Index,
+  Check,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
@@ -68,12 +69,19 @@ export const TERMINAL_STATUSES: readonly WagerStatus[] = [
 @Entity('pvp_wagers')
 @Index('IDX_pvp_wagers_playerAId_createdAt', ['playerAId', 'createdAt'])
 @Index('IDX_pvp_wagers_playerBId_createdAt', ['playerBId', 'createdAt'])
+@Check('CHK_pvp_wagers_distinct_players', `"playerAId" <> "playerBId"`)
+@Check('CHK_pvp_wagers_stake_amount', `"stakeAmount" ~ '^[1-9][0-9]*$'`)
+@Check('CHK_pvp_wagers_settlement_kind', `"status" NOT IN ('settling', 'won', 'refunded') OR "settlementKind" IS NOT NULL`)
+@Check('CHK_pvp_wagers_won', `"status" <> 'won' OR ("winnerId" IS NOT NULL AND "settlementKind" = 'payout')`)
+@Check('CHK_pvp_wagers_winner_kind', `("winnerId" IS NULL) = ("settlementKind" IS NULL OR "settlementKind" <> 'payout')`)
+@Check('CHK_pvp_wagers_winner_player', `"winnerId" IS NULL OR "winnerId" IN ("playerAId", "playerBId")`)
+@Check('CHK_pvp_wagers_reconcile_attempts', `"reconcileAttempts" >= 0`)
 export class Wager {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
   /** The game's identifier for the match this wager is attached to. */
-  @Index({ unique: true })
+  @Index('IDX_pvp_wagers_matchId', { unique: true })
   @Column({ type: 'varchar', length: 128 })
   matchId: string;
 
@@ -89,7 +97,7 @@ export class Wager {
   @Column({ type: 'varchar', length: 40 })
   stakeAmount: string;
 
-  @Index()
+  @Index('IDX_pvp_wagers_status')
   @Column({ type: 'enum', enum: WagerStatus, enumName: 'pvp_wager_status', default: WagerStatus.PENDING })
   status: WagerStatus;
 
@@ -148,20 +156,12 @@ export class Wager {
   @Column({ type: 'text', nullable: true })
   failureReason: string | null;
 
-  /**
-   * Machine-readable failure cause. `null` while the wager has not failed.
-   * Legacy rows migrated from before this column are backfilled to `unknown`
-   * when `failureReason` is set, so exhaustion detection never depends on the
-   * wording of `failureReason`.
-   */
-  @Index('IDX_pvp_wagers_failureCategory')
-  @Column({
-    type: 'enum',
-    enum: WagerFailureCategory,
-    enumName: 'pvp_wager_failure_category',
-    nullable: true,
-  })
-  failureCategory: WagerFailureCategory | null;
+  /** Legacy backfills use the names written by AddWagerFailureCategory. */
+  @Column({ type: 'varchar', nullable: true })
+  failureCategory: WagerFailureCategory | 'exhausted_retries' | 'unrelated' | null;
+
+  @Column({ type: 'integer', nullable: true })
+  failureAttempts: number | null;
 
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;

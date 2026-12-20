@@ -65,14 +65,13 @@ jobs:
           CI: "1"
         run: |
           set -o pipefail
-          npx expo export --platform android --output-dir .expo-export 2>&1 | tee android-export.log
+          npx expo export --platform android --output-dir export-bundle 2>&1 | tee android-export.log
 
       - name: Upload Android bundle
-        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: mobile-android-bundle
-          path: apps/mobile/.expo-export
+          path: apps/mobile/export-bundle
           if-no-files-found: error
 
       - name: Upload Android diagnostics
@@ -104,14 +103,13 @@ jobs:
           CI: "1"
         run: |
           set -o pipefail
-          npx expo export --platform ios --output-dir .expo-export-ios 2>&1 | tee ios-export.log
+          npx expo export --platform ios --output-dir export-bundle-ios 2>&1 | tee ios-export.log
 
       - name: Upload iOS bundle
-        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: mobile-ios-bundle
-          path: apps/mobile/.expo-export-ios
+          path: apps/mobile/export-bundle-ios
           if-no-files-found: error
 
       - name: Upload iOS diagnostics

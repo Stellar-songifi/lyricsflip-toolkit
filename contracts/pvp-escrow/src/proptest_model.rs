@@ -221,9 +221,9 @@ impl World<'_> {
             .map(|t| self.escrow_balance(t) - before[t as usize])
             .collect();
         if let Some(p) = pot {
-            let model = self.models[p as usize].as_mut().unwrap_or_else(|| {
-                panic!("{op:?} touched pot {p} before it was opened")
-            });
+            let model = self.models[p as usize]
+                .as_mut()
+                .unwrap_or_else(|| panic!("{op:?} touched pot {p} before it was opened"));
             let token = model.token;
             for (t, delta) in deltas.iter().enumerate() {
                 if t as u8 != token {
@@ -369,18 +369,33 @@ fn resolved_and_partially_refunded_pots_reconcile_per_token() {
     let mut world = World::new();
     let ops = [
         // Pot 0 on token 0: both stake, then resolve.
-        Op::Open { pot: 0, token: 0, stake: 1_000 },
+        Op::Open {
+            pot: 0,
+            token: 0,
+            stake: 1_000,
+        },
         Op::Stake { pot: 0, b: false },
         Op::Stake { pot: 0, b: true },
-        Op::Resolve { pot: 0, b_wins: true },
+        Op::Resolve {
+            pot: 0,
+            b_wins: true,
+        },
         // Pot 1 on token 1: both stake, then refund; only A claims.
-        Op::Open { pot: 1, token: 1, stake: 2_500 },
+        Op::Open {
+            pot: 1,
+            token: 1,
+            stake: 2_500,
+        },
         Op::Stake { pot: 1, b: false },
         Op::Stake { pot: 1, b: true },
         Op::Refund { pot: 1 },
         Op::Claim { pot: 1, b: false },
         // Pot 2 on token 0: opened but never staked, so it stays live.
-        Op::Open { pot: 2, token: 0, stake: 500 },
+        Op::Open {
+            pot: 2,
+            token: 0,
+            stake: 500,
+        },
     ];
     for op in &ops {
         world.apply(op);

@@ -1,4 +1,4 @@
-import { Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn } from 'typeorm';
+import { Column, CreateDateColumn, Entity, Index, Unique, PrimaryGeneratedColumn } from 'typeorm';
 
 export enum ChallengeStatus {
   PENDING = 'pending',
@@ -21,20 +21,20 @@ export const REMATCH_CONSTRAINT = 'UQ_challenges_live_rematch';
   unique: true,
   where: `"status" IN ('pending', 'accepted')`,
 })
+@Unique('UQ_challenges_code', ['code'])
 export class Challenge {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
-  @Index({ unique: true })
   @Column({ length: 8 })
   code: string;
 
-  @Index()
+  @Index('IDX_challenges_hostUserId')
   @Column({ type: 'uuid' })
   hostUserId: string;
 
   /** If set, only this user may accept (they were invited directly). */
-  @Index()
+  @Index('IDX_challenges_invitedUserId')
   @Column({ type: 'uuid', nullable: true })
   invitedUserId: string | null;
 
@@ -56,7 +56,6 @@ export class Challenge {
   rematchOfSessionId: string | null;
 
   @Column({ type: 'timestamp' })
-  @Column({ type: 'timestamptz' })
   expiresAt: Date;
 
   @CreateDateColumn()

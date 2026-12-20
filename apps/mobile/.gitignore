@@ -1,5 +1,7 @@
 .expo/
 .expo-export/
+/export-bundle/
+/export-bundle-ios/
 expo-env.d.ts
 ios/
 android/

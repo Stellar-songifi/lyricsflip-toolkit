@@ -1371,13 +1371,8 @@ fn upgrade_swaps_the_code_and_keeps_pots_and_funds() {
 /// pots. Point `PVP_ESCROW_PREVIOUS_WASM` at a build of the previous release
 /// (or drop it at `contracts/pvp-escrow/fixtures/previous.wasm`).
 fn previous_wasm() -> std::vec::Vec<u8> {
-    let path = std::env::var("PVP_ESCROW_PREVIOUS_WASM").unwrap_or_else(|_| {
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/fixtures/previous.wasm"
-        )
-        .into()
-    });
+    let path = std::env::var("PVP_ESCROW_PREVIOUS_WASM")
+        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/previous.wasm").into());
     std::fs::read(&path).unwrap_or_else(|_| {
         panic!(
             "{path} is missing: set PVP_ESCROW_PREVIOUS_WASM to a pinned previous pvp-escrow Wasm"
@@ -1406,7 +1401,9 @@ fn upgrade_rehearsal_settles_pots_created_by_the_previous_wasm() {
     let token = token::Client::new(&env, &sac.address());
 
     // Deploy the previous release and create representative pots with it.
-    let previous_hash = env.deployer().upload_contract_wasm(previous_wasm().as_slice());
+    let previous_hash = env
+        .deployer()
+        .upload_contract_wasm(previous_wasm().as_slice());
     let contract_id = env
         .deployer()
         .with_current_contract(BytesN::from_array(&env, &[0u8; 32]))
@@ -1419,7 +1416,14 @@ fn upgrade_rehearsal_settles_pots_created_by_the_previous_wasm() {
     let partial_id = BytesN::from_array(&env, &[12u8; 16]);
     let funded_id = BytesN::from_array(&env, &[13u8; 16]);
 
-    escrow.open_pot(&open_id, &player_a, &player_b, &token.address, &STAKE, &TIMEOUT);
+    escrow.open_pot(
+        &open_id,
+        &player_a,
+        &player_b,
+        &token.address,
+        &STAKE,
+        &TIMEOUT,
+    );
     escrow.open_pot(
         &partial_id,
         &player_a,
@@ -1445,7 +1449,9 @@ fn upgrade_rehearsal_settles_pots_created_by_the_previous_wasm() {
     let before_funded = escrow.get_pot(&funded_id);
 
     // Upgrade the live instance to the current release Wasm.
-    let current_hash = env.deployer().upload_contract_wasm(release_wasm().as_slice());
+    let current_hash = env
+        .deployer()
+        .upload_contract_wasm(release_wasm().as_slice());
     escrow.upgrade(&current_hash);
     assert!(env.auths().iter().any(|(address, _)| *address == admin));
 
@@ -1503,9 +1509,7 @@ struct DeploymentRecord {
 
 /// Validates a deployment registry: every record must carry a network,
 /// contract ID, source commit and Wasm hash, and networks must be unique.
-fn validate_deployments(
-    records: &[DeploymentRecord],
-) -> Result<(), std::string::String> {
+fn validate_deployments(records: &[DeploymentRecord]) -> Result<(), std::string::String> {
     for record in records {
         if record.network.trim().is_empty() {
             return Err("deployment record is missing a network".into());
@@ -1599,6 +1603,12 @@ fn a_registry_missing_a_wasm_hash_names_the_affected_network() {
         ),
     ];
     let err = validate_deployments(&registry).expect_err("missing hash must fail");
-    assert!(err.contains("futurenet"), "error did not name the network: {err}");
-    assert!(err.contains("Wasm hash"), "error did not name the field: {err}");
+    assert!(
+        err.contains("futurenet"),
+        "error did not name the network: {err}"
+    );
+    assert!(
+        err.contains("Wasm hash"),
+        "error did not name the field: {err}"
+    );
 }

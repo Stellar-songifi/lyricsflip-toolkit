@@ -33,7 +33,8 @@ function sortKeys(value: unknown): unknown {
 }
 
 async function main(): Promise<void> {
-  const app = await NestFactory.create(AppModule, { logger: false });
+  // Inspect route metadata without starting database connections or scheduled jobs.
+  const app = await NestFactory.create(AppModule, { preview: true, abortOnError: false, logger: false });
   try {
     const document = buildOpenApiDocument(app);
     const json = `${JSON.stringify(sortKeys(document), null, 2)}\n`;

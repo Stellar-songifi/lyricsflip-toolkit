@@ -1,7 +1,9 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { MoreThan, Repository } from 'typeorm';
 import { Subscription } from 'rxjs';
 import { randomInt, randomUUID } from 'crypto';
-import { PvpEvent, WagerService } from '@lyricsflip-toolkit/server';
+import { PvpEvent, Wager, WagerService, WagerStatus } from '@lyricsflip-toolkit/server';
 import { pvpEvents } from './events';
 
 type SettlementState = 'pending' | 'settling' | 'settled';
@@ -26,7 +28,7 @@ export class CoinFlipService implements OnModuleInit, OnModuleDestroy {
   private subscription?: Subscription;
 
   /**
-   * Persistent per-wager outcome store. In a real deployment this would be
+   * In-process outcome cache. In a real deployment this would be
    * backed by a database with a unique constraint on `wagerId`; the map below
    * models that atomic insert-or-load semantics in-process.
    */
@@ -35,7 +37,10 @@ export class CoinFlipService implements OnModuleInit, OnModuleDestroy {
   /** In-flight settlement promises, so concurrent callbacks share one payout. */
   private readonly inFlight = new Map<string, Promise<void>>();
 
-  constructor(private readonly wagers: WagerService) {}
+  constructor(
+    private readonly wagers: WagerService,
+    @InjectRepository(Wager) private readonly rows: Repository<Wager>,
+  ) {}
 
   async onModuleInit() {
     this.subscription = pvpEvents.subscribe((event) => void this.onEvent(event));
@@ -61,7 +66,7 @@ export class CoinFlipService implements OnModuleInit, OnModuleDestroy {
   /**
    * Atomically insert-or-load the outcome for a wager. The first caller draws
    * the winner; every later caller (duplicate delivery, concurrent callback,
-   * restart, recovery scan) reuses the committed winner.
+   * recovery scan) in this process reuses the same winner.
    */
   private getOrCreateOutcome(wagerId: string, playerAId: string, playerBId: string): FlipOutcome {
     const existing = this.outcomes.get(wagerId);
@@ -120,12 +125,12 @@ export class CoinFlipService implements OnModuleInit, OnModuleDestroy {
     let cursor: string | undefined;
 
     for (;;) {
-      let page: Array<{ id: string; playerAId: string; playerBId: string; status?: string }>;
+      let page: Wager[];
       try {
-        page = await this.wagers.list({
-          status: 'funded',
-          limit: RECOVERY_PAGE_SIZE,
-          cursor,
+        page = await this.rows.find({
+          where: { status: WagerStatus.STAKED, ...(cursor ? { id: MoreThan(cursor) } : {}) },
+          order: { id: 'ASC' },
+          take: RECOVERY_PAGE_SIZE,
         });
       } catch (error) {
         this.logger.error(`Recovery scan failed: ${(error as Error).message}`);
@@ -135,7 +140,6 @@ export class CoinFlipService implements OnModuleInit, OnModuleDestroy {
       if (!page || page.length === 0) return;
 
       for (const wager of page) {
-        if (wager.status === 'settled' || wager.status === 'completed') continue;
         try {
           await this.settleFlip(wager.id, wager.playerAId, wager.playerBId);
         } catch (error) {

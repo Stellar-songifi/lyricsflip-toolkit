@@ -1,5 +1,5 @@
 import { Exclude } from 'class-transformer';
-import { Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
+import { Column, CreateDateColumn, Entity, Index, Unique, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
 
 export enum PlayerLevel {
   GOSSIP_ROOKIE = 'Gossip Rookie',
@@ -25,20 +25,21 @@ export enum UserRole {
 }
 
 @Entity('users')
+@Unique('UQ_users_walletAddress', ['walletAddress'])
+@Unique('UQ_users_username', ['username'])
 export class User {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
   @Exclude()
-  @Index({ unique: true })
   @Column({ type: 'varchar', nullable: true })
   walletAddress: string | null;
 
-  @Index({ unique: true })
   @Column()
   username: string;
 
   @Column({ default: 0 })
+  @Index('IDX_users_xp')
   xp: number;
 
   @Column({ default: 0 })

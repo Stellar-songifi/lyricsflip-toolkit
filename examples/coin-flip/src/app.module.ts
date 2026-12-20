@@ -3,13 +3,13 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { IsString, Matches } from 'class-validator';
 import {
   PVP_ENTITIES,
+  Wager,
   PVP_MIGRATIONS,
   PvpSettlementModule,
   Sep10Service,
   WalletLinkService,
 } from '@lyricsflip-toolkit/server';
 import { CoinFlipService } from './coin-flip.service';
-import { CoinFlipOutcome } from './coin-flip-outcome.entity';
 import { Tokens } from './tokens';
 import { config } from './config';
 import { pvpEvents } from './events';
@@ -75,11 +75,12 @@ class CoinFlipController {
     TypeOrmModule.forRoot({
       type: 'postgres',
       url: config.databaseUrl,
-      entities: [...PVP_ENTITIES, CoinFlipOutcome],
+      entities: PVP_ENTITIES,
       migrations: PVP_MIGRATIONS,
       migrationsRun: true,
       extra: config.databaseSchema ? { options: `-c search_path=${config.databaseSchema}` } : undefined,
     }),
+    TypeOrmModule.forFeature([Wager]),
     PvpSettlementModule.forRoot({
       mode: config.settlementMode,
       stellar: config.stellar,

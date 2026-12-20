@@ -5,7 +5,7 @@ export class Notification {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
-  @Index()
+  @Index('IDX_notifications_userId')
   @Column({ type: 'uuid' })
   userId: string;
 
@@ -18,7 +18,7 @@ export class Notification {
    * (a retried push, a re-emitted settlement event) cannot insert a second row.
    * Null for notifications that are not replayable.
    */
-  @Index({ unique: true })
+  @Index('UQ_notifications_eventKey', { unique: true })
   @Column({ type: 'text', nullable: true })
   eventKey: string | null;
 

@@ -36,6 +36,34 @@ Thrown for a malformed or out-of-range amount.
 
 ***
 
+### InvalidClaimRefundEnvelopeError
+
+#### Extends
+
+- `Error`
+
+#### Constructors
+
+##### Constructor
+
+> **new InvalidClaimRefundEnvelopeError**(`reason`): [`InvalidClaimRefundEnvelopeError`](#invalidclaimrefundenvelopeerror)
+
+###### Parameters
+
+###### reason
+
+`string`
+
+###### Returns
+
+[`InvalidClaimRefundEnvelopeError`](#invalidclaimrefundenvelopeerror)
+
+###### Overrides
+
+`Error.constructor`
+
+***
+
 ### InvalidStakeAuthError
 
 #### Extends
@@ -135,6 +163,30 @@ contract (timeouts, `claim_refund`, resolver read from storage).
 > `readonly` **rpc**: [`SorobanRpc`](#sorobanrpc)
 
 #### Methods
+
+##### assertIsClaimRefund()
+
+> **assertIsClaimRefund**(`transaction`, `potId`, `player`): `void`
+
+[assertIsStake](#assertisstake), for a `claim_refund(potId, player)` envelope.
+
+###### Parameters
+
+###### transaction
+
+`Transaction`
+
+###### potId
+
+`string`
+
+###### player
+
+`string`
+
+###### Returns
+
+`void`
 
 ##### assertIsStake()
 
@@ -312,6 +364,23 @@ signature. The relayer signs and submits the result.
 
 `Promise`\<[`OnChainConfig`](#onchainconfig)\>
 
+##### getEvents()
+
+> **getEvents**(`source`): `Promise`\<[`PvpEscrowEvent`](#pvpescrowevent)[]\>
+
+This contract's events in a transaction, given its hash or a
+`getTransaction` result. See `SorobanRpc.transactionEvents`.
+
+###### Parameters
+
+###### source
+
+`string` \| `GetTransactionResponse`
+
+###### Returns
+
+`Promise`\<[`PvpEscrowEvent`](#pvpescrowevent)[]\>
+
 ##### getPot()
 
 > **getPot**(`potId`): `Promise`\<[`OnChainPot`](#onchainpot) \| `null`\>
@@ -330,7 +399,7 @@ Reads a pot; `null` if the contract has none for `potId`.
 
 ##### openPot()
 
-> **openPot**(`resolver`, `params`): `Promise`\<[`Submission`](#submission)\>
+> **openPot**(`resolver`, `params`, `options?`): `Promise`\<[`Submission`](#submission)\>
 
 ###### Parameters
 
@@ -366,13 +435,17 @@ Reads a pot; `null` if the contract has none for `potId`.
 
 A token contract on the allowlist (see `getConfig().tokens`).
 
+###### options?
+
+[`InvokeOptions`](#invokeoptions)
+
 ###### Returns
 
 `Promise`\<[`Submission`](#submission)\>
 
 ##### refund()
 
-> **refund**(`resolver`, `potId`): `Promise`\<[`Submission`](#submission)\>
+> **refund**(`resolver`, `potId`, `options?`): `Promise`\<[`Submission`](#submission)\>
 
 ###### Parameters
 
@@ -384,13 +457,17 @@ A token contract on the allowlist (see `getConfig().tokens`).
 
 `string`
 
+###### options?
+
+[`InvokeOptions`](#invokeoptions)
+
 ###### Returns
 
 `Promise`\<[`Submission`](#submission)\>
 
 ##### resolve()
 
-> **resolve**(`resolver`, `potId`, `winner`): `Promise`\<[`Submission`](#submission)\>
+> **resolve**(`resolver`, `potId`, `winner`, `options?`): `Promise`\<[`Submission`](#submission)\>
 
 ###### Parameters
 
@@ -405,6 +482,10 @@ A token contract on the allowlist (see `getConfig().tokens`).
 ###### winner
 
 `string`
+
+###### options?
+
+[`InvokeOptions`](#invokeoptions)
 
 ###### Returns
 
@@ -422,7 +503,7 @@ A token contract on the allowlist (see `getConfig().tokens`).
 
 ##### Constructor
 
-> **new SimulationError**(`method`, `contractId`, `cause`): [`SimulationError`](#simulationerror)
+> **new SimulationError**(`method`, `contractId`, `cause`, `events?`): [`SimulationError`](#simulationerror)
 
 ###### Parameters
 
@@ -438,6 +519,10 @@ A token contract on the allowlist (see `getConfig().tokens`).
 
 `unknown`
 
+###### events?
+
+`DiagnosticEvent`[] = `[]`
+
 ###### Returns
 
 [`SimulationError`](#simulationerror)
@@ -445,6 +530,16 @@ A token contract on the allowlist (see `getConfig().tokens`).
 ###### Overrides
 
 `Error.constructor`
+
+#### Properties
+
+##### contractErrorCode
+
+> `readonly` **contractErrorCode**: `number` \| `null` \| `undefined`
+
+The contract error code decoded from the simulation's diagnostic events.
+`null`: they show the failure was not a contract error. `undefined`: there
+were no error events to decode.
 
 ***
 
@@ -558,7 +653,7 @@ Deserialises an envelope a wallet signed and returned.
 
 ##### lookup()
 
-> **lookup**(`hash`): `Promise`\<[`Submission`](#submission)\>
+> **lookup**(`hash`, `options?`): `Promise`\<[`Submission`](#submission)\>
 
 Looks a transaction up once, for reconciliation.
 
@@ -567,6 +662,10 @@ Looks a transaction up once, for reconciliation.
 ###### hash
 
 `string`
+
+###### options?
+
+[`SubmitOptions`](#submitoptions) = `{}`
 
 ###### Returns
 
@@ -598,7 +697,7 @@ Simulates a read-only call and returns its decoded result. Costs nothing.
 
 ##### signAndSubmit()
 
-> **signAndSubmit**(`transaction`, `signers`, `pollAttempts?`): `Promise`\<[`Submission`](#submission)\>
+> **signAndSubmit**(`transaction`, `signers`, `args?`): `Promise`\<[`Submission`](#submission)\>
 
 Signs with `signers` and submits.
 
@@ -612,9 +711,9 @@ Signs with `signers` and submits.
 
 `Keypair`[]
 
-###### pollAttempts?
+###### args?
 
-`number`
+[`SubmitArgs`](#submitargs) = `{}`
 
 ###### Returns
 
@@ -657,7 +756,7 @@ envelopes sent by clients.
 
 ##### submit()
 
-> **submit**(`transaction`, `pollAttempts?`): `Promise`\<[`Submission`](#submission)\>
+> **submit**(`transaction`, `args?`): `Promise`\<[`Submission`](#submission)\>
 
 Submits a signed transaction and waits for it to reach a ledger.
 `sendTransaction` only queues; a queued transaction can still fail, so
@@ -669,11 +768,11 @@ this polls before reporting anything as confirmed.
 
 `Transaction` \| `FeeBumpTransaction`
 
-###### pollAttempts?
+###### args?
 
-`number` = `...`
+[`SubmitArgs`](#submitargs) = `{}`
 
-Overrides the `pollAttempts` option for this call.
+A `pollAttempts` override, or options carrying it plus `eventsFrom`.
 
 ###### Returns
 
@@ -681,7 +780,7 @@ Overrides the `pollAttempts` option for this call.
 
 ##### submitSequenced()
 
-> **submitSequenced**(`signer`, `build`, `pollAttempts?`): `Promise`\<[`Submission`](#submission)\>
+> **submitSequenced**(`signer`, `build`, `args?`): `Promise`\<[`Submission`](#submission)\>
 
 Builds, signs and submits a transaction from `signer`'s account without
 two concurrent calls colliding on its sequence number (#59).
@@ -703,17 +802,40 @@ once, up to `badSeqRetries` times, instead of surfacing as a failure.
 
 (`account`) => `Promise`\<`Transaction`\>
 
-###### pollAttempts?
+###### args?
 
-`number` = `...`
+[`SubmitArgs`](#submitargs) = `{}`
 
 ###### Returns
 
 `Promise`\<[`Submission`](#submission)\>
 
+##### transactionEvents()
+
+> **transactionEvents**(`source`, `contractId?`): `Promise`\<[`PvpEscrowEvent`](#pvpescrowevent)[]\>
+
+The pvp-escrow events of a transaction, given its hash (one `getTransaction`
+request) or a `getTransaction` result already in hand (none). Pass
+`contractId` to ignore other contracts. A failed transaction has no events;
+a hash the node can't find throws, since its events are unknown.
+
+###### Parameters
+
+###### source
+
+`string` \| `GetTransactionResponse`
+
+###### contractId?
+
+`string`
+
+###### Returns
+
+`Promise`\<[`PvpEscrowEvent`](#pvpescrowevent)[]\>
+
 ##### waitFor()
 
-> **waitFor**(`hash`, `pollAttempts?`): `Promise`\<[`Submission`](#submission)\>
+> **waitFor**(`hash`, `args?`): `Promise`\<[`Submission`](#submission)\>
 
 Polls a submitted transaction; `pending` if it isn't visible yet.
 
@@ -723,11 +845,11 @@ Polls a submitted transaction; `pending` if it isn't visible yet.
 
 `string`
 
-###### pollAttempts?
+###### args?
 
-`number` = `...`
+[`SubmitArgs`](#submitargs) = `{}`
 
-Overrides the `pollAttempts` option for this call.
+A `pollAttempts` override, or options carrying it plus `eventsFrom`.
 
 ###### Returns
 
@@ -768,6 +890,82 @@ Called each time an endpoint fails.
 `Promise`\<`T`\>
 
 ## Interfaces
+
+### ClaimedEvent
+
+#### Properties
+
+##### amount
+
+> **amount**: `string`
+
+##### player
+
+> **player**: `string`
+
+##### sessionId
+
+> **sessionId**: `string`
+
+***
+
+### FeeFallback
+
+Why, and with what, a transaction was built without fresh fee stats.
+
+#### Properties
+
+##### fee
+
+> **fee**: `string`
+
+The inclusion fee used, in stroops.
+
+##### reason
+
+> **reason**: `string`
+
+##### source
+
+> **source**: `"cached"` \| `"floor"`
+
+`cached`: the last good p90. `floor`: none was ever fetched.
+
+***
+
+### InvokeOptions
+
+#### Properties
+
+##### events?
+
+> `optional` **events?**: `boolean`
+
+Decode the contract's events into `Submission.events`.
+
+***
+
+### Logger
+
+Where the SDK reports degraded behaviour. `console` satisfies it.
+
+#### Methods
+
+##### warn()
+
+> **warn**(`message`): `void`
+
+###### Parameters
+
+###### message
+
+`string`
+
+###### Returns
+
+`void`
+
+***
 
 ### OnChainConfig
 
@@ -841,6 +1039,56 @@ The token contract both players stake and are paid in.
 
 ***
 
+### PotOpenedEvent
+
+#### Properties
+
+##### deadlineLedger
+
+> **deadlineLedger**: `number`
+
+##### playerA
+
+> **playerA**: `string`
+
+##### playerB
+
+> **playerB**: `string`
+
+##### sessionId
+
+> **sessionId**: `string`
+
+##### stakeAmount
+
+> **stakeAmount**: `string`
+
+##### token
+
+> **token**: `string`
+
+***
+
+### RefundedEvent
+
+A player who never staked gets `'0'`.
+
+#### Properties
+
+##### playerAAmount
+
+> **playerAAmount**: `string`
+
+##### playerBAmount
+
+> **playerBAmount**: `string`
+
+##### sessionId
+
+> **sessionId**: `string`
+
+***
+
 ### ResolvedEvent
 
 The contract's `Resolved` event. `payout` went to the winner and `fee` to
@@ -867,6 +1115,22 @@ The contract's `Resolved` event. `payout` went to the winner and `fee` to
 ##### winner
 
 > **winner**: `string`
+
+***
+
+### RoleChangedEvent
+
+#### Properties
+
+##### address
+
+> **address**: `string`
+
+##### role
+
+> **role**: `string`
+
+`resolver` or `admin`.
 
 ***
 
@@ -898,6 +1162,12 @@ without it a slow or unresponsive RPC node never answers and every call
 (`buildInvocation`, `read`, `sendTransaction`, `getTransaction`) hangs
 indefinitely, holding the settlement request handler open.
 
+##### logger?
+
+> `optional` **logger?**: [`Logger`](#logger)
+
+Receives the SDK's warnings. Default `console`.
+
 ##### maxFee?
 
 > `optional` **maxFee?**: `bigint`
@@ -907,6 +1177,24 @@ Fee ceiling per operation, in stroops. Default 10,000,000 (1 XLM).
 ##### networkPassphrase
 
 > **networkPassphrase**: `string`
+
+##### onFeeFallback?
+
+> `optional` **onFeeFallback?**: (`fallback`) => `void`
+
+Called when a transaction is about to be built with a fallback inclusion
+fee. Throw from it to abort the build, so nothing is submitted and the
+caller can retry later.
+
+###### Parameters
+
+###### fallback
+
+[`FeeFallback`](#feefallback)
+
+###### Returns
+
+`void`
 
 ##### pollAttempts?
 
@@ -966,6 +1254,24 @@ The simulated transaction the entry came from, for display/inspection.
 
 ***
 
+### StakedEvent
+
+#### Properties
+
+##### player
+
+> **player**: `string`
+
+##### sessionId
+
+> **sessionId**: `string`
+
+##### stakeAmount
+
+> **stakeAmount**: `string`
+
+***
+
 ### Submission
 
 #### Properties
@@ -973,6 +1279,21 @@ The simulated transaction the entry came from, for display/inspection.
 ##### error?
 
 > `optional` **error?**: `string`
+
+##### events?
+
+> `optional` **events?**: [`PvpEscrowEvent`](#pvpescrowevent)[]
+
+The contract's events. Only set on a `confirmed` submission that asked for
+them with [SubmitOptions.eventsFrom](#eventsfrom).
+
+##### feeFallback?
+
+> `optional` **feeFallback?**: [`FeeFallback`](#feefallback)
+
+Set when this client built the transaction with a fallback inclusion fee
+because fresh fee stats were unavailable. A `pending` submission carrying
+it may take long to land, or never do.
 
 ##### hash
 
@@ -990,6 +1311,25 @@ The simulated transaction the entry came from, for display/inspection.
 
 > **status**: [`SubmissionStatus`](#submissionstatus-1)
 
+***
+
+### SubmitOptions
+
+#### Properties
+
+##### eventsFrom?
+
+> `optional` **eventsFrom?**: `string`
+
+A pvp-escrow contract id: decode its events into [Submission.events](#events-1).
+Costs no extra RPC request.
+
+##### pollAttempts?
+
+> `optional` **pollAttempts?**: `number`
+
+Overrides the `pollAttempts` option for this call.
+
 ## Type Aliases
 
 ### OnChainPotStatus
@@ -997,6 +1337,14 @@ The simulated transaction the entry came from, for display/inspection.
 > **OnChainPotStatus** = `"open"` \| `"staked"` \| `"resolved"` \| `"refunded"`
 
 Mirrors the contract's `PotStatus` (`#[repr(u32)]`: 0..3).
+
+***
+
+### PvpEscrowEvent
+
+> **PvpEscrowEvent** = `object` & [`PotOpenedEvent`](#potopenedevent) \| `object` & [`StakedEvent`](#stakedevent) \| `object` & [`ResolvedEvent`](#resolvedevent) \| `object` & [`RefundedEvent`](#refundedevent) \| `object` & [`ClaimedEvent`](#claimedevent) \| `object` & [`RoleChangedEvent`](#rolechangedevent)
+
+A decoded pot or role event of the `pvp-escrow` contract; narrow it on `type`.
 
 ***
 
@@ -1023,6 +1371,14 @@ What a submission is known to have done.
 - `confirmed`: in a ledger, succeeded.
 - `pending`: may or may not land; reconcile, don't retry blindly.
 - `failed`: definitely changed nothing.
+
+***
+
+### SubmitArgs
+
+> **SubmitArgs** = `number` \| [`SubmitOptions`](#submitoptions)
+
+A submission's polling budget: either a bare attempt count or full options.
 
 ## Variables
 
@@ -1250,6 +1606,57 @@ Validates a stake and returns it normalised (no leading zeros).
 
 ***
 
+### decodeContractErrorCode()
+
+> **decodeContractErrorCode**(`events`): `number` \| `null` \| `undefined`
+
+Reads the error a simulation failed with from its diagnostic events (oldest
+first). The host publishes an `error` event, with the `SCError` as its second
+topic, in each frame the failure passes through; the last one is what the
+call as a whole failed with, so an error a contract caught earlier is ignored.
+
+#### Parameters
+
+##### events
+
+`DiagnosticEvent`[]
+
+#### Returns
+
+`number` \| `null` \| `undefined`
+
+***
+
+### decodePvpEscrowEvents()
+
+> **decodePvpEscrowEvents**(`result`, `contractId?`): [`PvpEscrowEvent`](#pvpescrowevent)[]
+
+The pvp-escrow events a `getTransaction` result carries, in the order they
+were published. Other events (token transfers, admin events) are skipped,
+and a transaction that did not succeed has none.
+
+Pass `contractId` to ignore every other contract. Without it, another
+contract in the same transaction could publish an event of the same shape.
+
+Throws if an event has one of the contract's names but not its fields, which
+means the SDK and the contract have drifted apart.
+
+#### Parameters
+
+##### result
+
+`GetTransactionResponse`
+
+##### contractId?
+
+`string`
+
+#### Returns
+
+[`PvpEscrowEvent`](#pvpescrowevent)[]
+
+***
+
 ### fromStroops()
 
 > **fromStroops**(`stroops`): `string`
@@ -1345,9 +1752,11 @@ True when the network rejected a transaction for a stale sequence number.
 
 ### isContractError()
 
-> **isContractError**(`err`, `code`): `boolean`
+> **isContractError**(`err`, `code`, `logger?`): `boolean`
 
-True if `err` is a simulation failure carrying contract error `code`.
+True if `err` is a simulation failure carrying contract error `code`, as
+decoded from the simulation's diagnostic events. Only when there are none to
+decode does it match the error message instead, and it warns when it does.
 
 #### Parameters
 
@@ -1358,6 +1767,10 @@ True if `err` is a simulation failure carrying contract error `code`.
 ##### code
 
 `number`
+
+##### logger?
+
+[`Logger`](#logger) = `console`
 
 #### Returns
 

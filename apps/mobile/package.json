@@ -10,7 +10,7 @@
     "ios": "expo start --ios",
     "lint": "tsc --noEmit",
     "test": "jest",
-    "bundle:check": "expo export --platform android --output-dir .expo-export"
+    "bundle:check": "expo export --platform android --output-dir export-bundle"
   },
   "dependencies": {
     "@lyricsflip-toolkit/sdk": "0.1.0",

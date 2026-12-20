@@ -5,11 +5,11 @@ export class PushReceipt {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
-  @Index()
+  @Index('push_receipts_receiptId_idx')
   @Column({ type: 'varchar', length: 255 })
   receiptId: string;
 
-  @Index()
+  @Index('push_receipts_token_idx')
   @Column({ type: 'varchar', length: 255 })
   token: string;
 
