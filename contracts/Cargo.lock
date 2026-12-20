@@ -1308,6 +1308,7 @@ dependencies = [
 name = "pvp-escrow"
 version = "0.3.0"
 dependencies = [
+ "num-bigint",
  "proptest",
  "soroban-sdk",
 ]
