@@ -1,4 +1,5 @@
 import {
+  ConflictException,
   BadRequestException,
   Injectable,
   NotFoundException,
@@ -125,6 +126,16 @@ export class DailyService {
   }
 
   async guess(userId: string, lyricId: string, guessText: string, date = utcDay()) {
+    // A submission for a day that has already rolled over must not create an
+    // attempt today; tell the client to refresh instead.
+    const today = utcDay();
+    if (date !== today) {
+      throw new ConflictException({
+        code: 'DAY_CHANGED',
+        message: 'The daily challenge has rolled over to a new day',
+        date: today,
+      });
+    }
     const ids = await this.lyricIdsFor(date);
     if (!ids.includes(lyricId)) {
       throw new BadRequestException("That lyric isn't in today's challenge");

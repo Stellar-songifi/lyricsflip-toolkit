@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
+import { IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min } from 'class-validator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUserId } from '../auth/decorators/current-user.decorator';
 import {
@@ -17,6 +17,10 @@ class DailyGuessDto {
   @IsString()
   @MaxLength(200)
   guess: string;
+
+  /** The UTC day the client was showing; a mismatch means the day rolled over. */
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  date: string;
 }
 
 /**
@@ -46,7 +50,7 @@ export class DailyController {
 
   @Post('guess')
   guess(@CurrentUserId() userId: string, @Body() dto: DailyGuessDto) {
-    return this.daily.guess(userId, dto.lyricId, dto.guess);
+    return this.daily.guess(userId, dto.lyricId, dto.guess, dto.date);
   }
 
   @Get('leaderboard')
