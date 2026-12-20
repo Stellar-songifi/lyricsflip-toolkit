@@ -69,7 +69,7 @@ export default function Match() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const { api, user, wallet } = useSession();
-  const { session, lyric, outcome, error, guess } = usePlaySession(id, 1500);
+  const { session, lyric, outcome, error, guess, answered } = usePlaySession(id, 1500);
   const [wagerState, setWagerState] = useState<WagerState>({ status: 'loading', wager: null });
   const wager = wagerState.wager;
   const [staking, setStaking] = useState(false);
@@ -353,7 +353,8 @@ export default function Match() {
         {session && user ? (session.scores[user.id === a ? b : a] ?? 0) : 0}
       </Body>
       {lyric ? <LyricCard lyric={lyric} outcome={outcome} /> : <Body muted>Loading…</Body>}
-      <GuessForm onGuess={guess} disabled={session?.status !== 'active'} />
+      <GuessForm onGuess={guess} disabled={session?.status !== 'active' || answered} />
+      {answered ? <Body muted>Waiting for opponent…</Body> : null}
       <ErrorText>{error}</ErrorText>
     </Screen>
   );

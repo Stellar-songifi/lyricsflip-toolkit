@@ -65,7 +65,11 @@ export class GameController {
   @Get('sessions/:id')
   @ApiOkResponse({ type: GameSessionResponseDto })
   async getSession(@Param('id', ParseUUIDPipe) id: string, @CurrentUserId() userId: string) {
-    return this.gameService.requireParticipant(id, userId);
+    const session = await this.gameService.requireParticipant(id, userId);
+    return {
+      ...session,
+      answered: this.gameService.hasAnsweredCurrentRound(session, userId),
+    };
   }
 
   @Get('sessions/:id/lyric')

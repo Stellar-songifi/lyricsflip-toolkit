@@ -16,6 +16,8 @@ export interface PublicLyric {
   snippet: string;
   genre: string;
   decade: number;
+  /** Unix timestamp (ms) when this round's deadline expires, per the server clock. */
+  roundEndsAt?: number;
 }
 
 export type GuessOutcome = 'correct' | 'partial' | 'miss';
@@ -38,7 +40,11 @@ export interface GameSession {
   currentRound: number;
   totalRounds: number;
   scores: Record<string, number>;
+  /** True when this player has answered the current round and is waiting. */
+  answered?: boolean;
   createdAt?: string;
+  /** Unix timestamp (ms) when the current round's deadline expires, per the server clock. */
+  roundEndsAt?: number | null;
 }
 
 export interface Challenge {
@@ -149,6 +155,9 @@ export function createApi(
   timeoutMs: number = 30_000,
   hooks: ApiHooks = {},
 ) {
+  /** Server clock minus device clock, in ms; null until a response carries a `Date` header. */
+  let clockOffsetMs: number | null = null;
+
   async function request<T>(method: string, path: string, body?: unknown, customTimeoutMs?: number): Promise<T> {
     if (method !== 'GET' && hooks.isOnline && !hooks.isOnline()) {
       throw new ApiError(0, 'You are offline. This action was not sent; try again when you are back online.');
@@ -171,6 +180,11 @@ export function createApi(
           body: body === undefined ? undefined : JSON.stringify(body),
           signal: controller.signal,
         });
+        const serverDate = res.headers?.get?.('date');
+        if (serverDate) {
+          const serverMs = Date.parse(serverDate);
+          if (!Number.isNaN(serverMs)) clockOffsetMs = serverMs - Date.now();
+        }
         const text = await res.text();
         const json = text ? JSON.parse(text) : null;
         if (!res.ok) {
@@ -204,6 +218,8 @@ export function createApi(
   }
 
   return {
+    /** Server clock minus device clock in ms, or 0 before any response has been seen. */
+    clockOffsetMs: () => clockOffsetMs ?? 0,
     auth: {
       challenge: (walletAddress: string) =>
         request<{ transactionXdr: string; networkPassphrase: string }>('POST', '/auth/stellar/challenge', {
