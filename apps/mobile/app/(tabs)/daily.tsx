@@ -8,9 +8,11 @@ import { announceGuessResult } from '../../src/lib/a11y';
 import { hapticForOutcome } from '../../src/lib/haptics';
 import { useSession } from '../../src/lib/session';
 import { spacing } from '../../src/lib/theme';
+import { useNetworkStatus } from '../../src/hooks/useNetworkStatus';
 
 export default function Daily() {
   const { api, refreshUser } = useSession();
+  const { online } = useNetworkStatus();
   const [daily, setDaily] = useState<DailyView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unavailable, setUnavailable] = useState(false);
@@ -66,7 +68,7 @@ export default function Daily() {
         {next ? (
           <>
             <LyricCard lyric={next} />
-            <GuessForm onGuess={onGuess} />
+            <GuessForm onGuess={onGuess} sessionId={daily?.date} round={next.id} online={online} />
           </>
         ) : daily?.complete ? (
           <Body>Done for today. Come back tomorrow.</Body>

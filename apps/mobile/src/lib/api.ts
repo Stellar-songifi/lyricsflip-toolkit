@@ -176,11 +176,18 @@ export interface ApiHooks {
   reportError?: (error: ApiError) => void;
   /** Called on 401, before the error reaches the calling screen. */
   onUnauthorized?: () => void;
+  /**
+   * Renew the access token after a 401. Resolves true when a fresh token is
+   * available and the request should be retried, false when renewal was
+   * declined (the session is then cleared via onUnauthorized).
+   */
+  refreshToken?: () => Promise<boolean>;
   /** When false, writes are blocked rather than sent into a dead connection. */
   isOnline?: () => boolean;
 }
 
 const MAX_READ_RETRIES = 2;
+const MAX_AUTH_RETRIES = 1;
 const RETRY_BASE_MS = 250;
 
 export function createApi(
@@ -198,11 +205,13 @@ export function createApi(
       throw new ApiError(0, 'You are offline. This action was not sent; try again when you are back online.');
     }
 
+    let authRetries = 0;
     for (let attempt = 0; ; attempt += 1) {
       const controller = new AbortController();
       const effectiveTimeout = customTimeoutMs ?? timeoutMs;
       const timer = setTimeout(() => controller.abort(), effectiveTimeout);
       let retry = false;
+      let renew = false;
 
       try {
         const token = getToken();
@@ -234,11 +243,20 @@ export function createApi(
             : err instanceof Error && (err.name === 'AbortError' || controller.signal.aborted)
               ? new ApiError(408, 'Request timed out')
               : err;
-        if (failure instanceof ApiError && failure.status === 401) hooks.onUnauthorized?.();
+        if (failure instanceof ApiError && failure.status === 401) {
+          if (hooks.refreshToken && authRetries < MAX_AUTH_RETRIES) {
+            authRetries += 1;
+            renew = true;
+          } else {
+            hooks.onUnauthorized?.();
+          }
+        }
         // Only idempotent reads are retried; timeouts and 4xx failures are not.
         const retryable =
           failure instanceof ApiError ? failure.status >= 500 : failure instanceof Error;
-        if (method === 'GET' && attempt < MAX_READ_RETRIES && retryable) {
+        if (renew) {
+          // Renewal is shared across concurrent 401s; retry once with the new token.
+        } else if (method === 'GET' && attempt < MAX_READ_RETRIES && retryable) {
           retry = true;
         } else {
           if (failure instanceof ApiError) hooks.reportError?.(failure);
@@ -248,6 +266,14 @@ export function createApi(
         clearTimeout(timer);
       }
 
+      if (renew) {
+        const renewed = await hooks.refreshToken!();
+        if (!renewed) {
+          hooks.onUnauthorized?.();
+          throw new ApiError(401, 'Session expired');
+        }
+        continue;
+      }
       if (retry) await new Promise((resolve) => setTimeout(resolve, RETRY_BASE_MS * 2 ** attempt));
     }
   }
@@ -261,10 +287,16 @@ export function createApi(
           walletAddress,
         }),
       verify: (walletAddress: string, signedTransactionXdr: string) =>
-        request<{ accessToken: string; user: User }>('POST', '/auth/stellar/verify', {
+        request<{ accessToken: string; refreshToken: string; user: User }>('POST', '/auth/stellar/verify', {
           walletAddress,
           signedTransactionXdr,
         }),
+      refresh: (refreshToken: string) =>
+        request<{ accessToken: string; refreshToken: string; user: User }>('POST', '/auth/stellar/refresh', {
+          refreshToken,
+        }),
+      logout: (refreshToken: string) =>
+        request<{ success: boolean }>('POST', '/auth/stellar/logout', { refreshToken }),
     },
     users: {
       me: () => request<User>('GET', '/users/me'),

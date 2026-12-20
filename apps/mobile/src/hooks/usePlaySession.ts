@@ -17,6 +17,13 @@ function scoresChanged(a: Record<string, number>, b: Record<string, number>): bo
 function isTerminal(status: GameSession['status'] | undefined): boolean {
   return status === 'finished' || status === 'cancelled';
 }
+/** The outcome of the last guess, tied to the round it was answered on. */
+export interface LastAnswer {
+  round: number;
+  outcome: GuessOutcome;
+  points: number;
+  streak: number;
+}
 
 /**
  * Drives one game session over REST: loads the current lyric, submits
@@ -30,6 +37,7 @@ export function usePlaySession(sessionId: string | undefined, pollMs = 2000) {
   const [session, setSession] = useState<GameSession | null>(null);
   const [lyric, setLyric] = useState<PublicLyric | null>(null);
   const [outcome, setOutcome] = useState<GuessOutcome | null>(null);
+  const [lastAnswer, setLastAnswer] = useState<LastAnswer | null>(null);
   const [streak, setStreak] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [answered, setAnswered] = useState(false);
@@ -75,7 +83,7 @@ export function usePlaySession(sessionId: string | undefined, pollMs = 2000) {
         const nextLyric = await api.game.lyric(sessionId);
         if (seq < appliedSeq.current) return;
         lastRound.current = next.currentRound;
-        setLyric(nextLyric); setError(null);
+        setOutcome(null); setLyric(nextLyric); setError(null);
         // A new round clears the lock; the server's flag covers a refresh
         // where the round has not advanced yet.
         setAnswered(next.answered === true);
@@ -124,7 +132,13 @@ export function usePlaySession(sessionId: string | undefined, pollMs = 2000) {
       setError(null);
       try {
         const result = await api.game.guess(sessionId, text, session?.currentRound);
-        setOutcome(result.outcome);
+        const answeredRound = lastRound.current ?? 0;
+        setLastAnswer({
+          round: answeredRound,
+          outcome: result.outcome,
+          points: result.pointsAwarded,
+          streak: result.streak,
+        });
         setStreak(result.streak);
         hapticForOutcome(result.outcome);
         announceGuessResult(result.outcome, result.pointsAwarded, result.streak);
@@ -150,5 +164,5 @@ export function usePlaySession(sessionId: string | undefined, pollMs = 2000) {
     [api, sessionId, refresh, session?.currentRound],
   );
 
-  return { session, lyric, outcome, streak, error, guess, refresh, online, answered };
+  return { session, lyric, outcome, lastAnswer, streak, error, guess, refresh, online, answered };
 }
