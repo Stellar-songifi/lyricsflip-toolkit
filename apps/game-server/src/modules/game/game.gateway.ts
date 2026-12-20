@@ -1,5 +1,4 @@
 import { BadRequestException, Logger, UseFilters, UsePipes, ValidationPipe } from '@nestjs/common';
-import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import {
@@ -82,16 +81,14 @@ export class GameGateway implements OnGatewayConnection {
   }
 
   handleConnection(client: Socket): void {
-    const auth = this.authenticate(client);
-    if (!auth) {
     if (!this.isOriginAllowed(client)) {
       this.logger.debug(`Rejected a socket from disallowed origin: ${client.handshake.headers?.origin}`);
       client.emit('error', { message: 'Origin not allowed' });
       client.disconnect(true);
       return;
     }
-    const userId = this.authenticate(client);
-    if (!userId) {
+    const auth = this.authenticate(client);
+    if (!auth) {
       client.emit('error', { message: 'Unauthorized' });
       client.disconnect(true);
       return;

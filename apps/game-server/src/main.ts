@@ -1,7 +1,6 @@
 import { NestFactory } from '@nestjs/core';
 import { Logger as NestLogger, ValidationPipe } from '@nestjs/common';
 import { Logger } from 'nestjs-pino';
-import { Logger, ValidationPipe } from '@nestjs/common';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { ConfigService } from '@nestjs/config';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
@@ -12,7 +11,6 @@ import { createClient } from 'redis';
 import { join } from 'path';
 import { json, urlencoded } from 'express';
 import helmet from 'helmet';
-import { IoAdapter } from '@nestjs/platform-socket.io';
 import { ServerOptions } from 'socket.io';
 import { AppModule } from './app.module';
 import { AppConfig } from './config/configuration';
@@ -36,6 +34,9 @@ export function buildOpenApiDocument(app: INestApplication) {
     .build();
 
   return SwaggerModule.createDocument(app, swaggerConfig);
+}
+
+/**
  * Socket.IO adapter that applies the same CORS policy as the HTTP API.
  *
  * Native app clients send no `Origin` header, so those handshakes are allowed.
@@ -76,17 +77,17 @@ class CorsIoAdapter extends IoAdapter {
 }
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, { bufferLogs: true });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    bufferLogs: true,
+    bodyParser: false,
+  });
   app.useLogger(app.get(Logger));
   const logger = new NestLogger('Bootstrap');
-  const logger = new Logger('Bootstrap');
-  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  const configService = app.get(ConfigService<AppConfig, true>);
 
   // Serve .well-known/ files for iOS Universal Links (apple-app-site-association)
   // and Android App Links (assetlinks.json) verification by platform crawlers.
   app.useStaticAssets(join(__dirname, '..', 'public'));
-  const app = await NestFactory.create(AppModule, { bodyParser: false });
-  const configService = app.get(ConfigService<AppConfig, true>);
 
   const redisUrl = configService.get('redisUrl' as keyof AppConfig, { infer: true }) as string | undefined;
   if (redisUrl) {
@@ -156,16 +157,6 @@ async function bootstrap() {
 
   app.useGlobalFilters(new AllExceptionsFilter());
 
-  const swaggerConfig = new DocumentBuilder()
-    .setTitle('LyricsFlip API')
-    .setDescription('Solo play, rooms, head-to-head wagers and Stellar settlement')
-    .setVersion('0.1.0')
-    .addBearerAuth()
-    .build();
-  const document = SwaggerModule.createDocument(app, swaggerConfig);
-  const document = buildOpenApiDocument(app);
-  SwaggerModule.setup('api/docs', app, document);
-  const isProduction = process.env.NODE_ENV === 'production';
   const swaggerEnabled =
     process.env.SWAGGER_ENABLED !== undefined
       ? process.env.SWAGGER_ENABLED === 'true'
@@ -190,13 +181,7 @@ async function bootstrap() {
       );
     }
 
-    const swaggerConfig = new DocumentBuilder()
-      .setTitle('LyricsFlip API')
-      .setDescription('Solo play, rooms, head-to-head wagers and Stellar settlement')
-      .setVersion('0.1.0')
-      .addBearerAuth()
-      .build();
-    const document = SwaggerModule.createDocument(app, swaggerConfig);
+    const document = buildOpenApiDocument(app);
     SwaggerModule.setup('api/docs', app, document);
   }
 
@@ -209,14 +194,11 @@ async function bootstrap() {
   await app.listen(port);
 
   logger.log(`LyricsFlip API listening on http://localhost:${port}`);
-  logger.log(`Swagger UI at http://localhost:${port}/api/docs`);
-  console.log(`LyricsFlip API listening on http://localhost:${port}`);
-
-  console.log(`Swagger UI at http://localhost:${port}/api/docs`);
-   
   if (swaggerEnabled) {
-    console.log(`Swagger UI at http://localhost:${port}/api/docs`);
+    logger.log(`Swagger UI at http://localhost:${port}/api/docs`);
   }
 }
 
-bootstrap();
+if (require.main === module) {
+  bootstrap();
+}

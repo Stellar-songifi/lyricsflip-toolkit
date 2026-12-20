@@ -9,10 +9,6 @@ import { bearerToken } from '../auth/jwt.config';
 import { resolverSecretProvider } from './resolver-secret.source';
 import type { JwtPayload } from '../auth/strategies/jwt.strategy';
 import { MetricsService, ReconcileSweepOutcome } from '../../metrics/metrics.service';
-import {
-  MetricsService,
-  ReconcileSweepOutcome,
-} from '../../metrics/metrics.service';
 
 const logger = new Logger('Settlement');
 
@@ -85,8 +81,6 @@ export function settlementOptions(
       onReconcileExhausted: () => {
         metrics.observeReconcileAttemptsExhausted();
       },
-    },
-  } as PvpSettlementOptions;
     },
   } as PvpSettlementOptions;
 }
