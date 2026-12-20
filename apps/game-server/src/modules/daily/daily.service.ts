@@ -1,6 +1,11 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { LessThan, Repository } from 'typeorm';
+import { In, LessThan, Repository } from 'typeorm';
 import { DailyChallenge } from './entities/daily-challenge.entity';
 import { DailyAttempt } from './entities/daily-attempt.entity';
 import { Lyric } from '../lyrics/entities/lyric.entity';
@@ -10,8 +15,27 @@ import { GuessOutcome, scoreLyricGuess } from '../game/scoring';
 import { pickDeterministic, utcDay } from './daily-seed';
 
 export const DAILY_LYRIC_COUNT = 5;
+/** Default and maximum page size for the daily standings leaderboard. */
+export const DAILY_LEADERBOARD_DEFAULT_LIMIT = 20;
+export const DAILY_LEADERBOARD_MAX_LIMIT = 100;
 /** How many previous days' picks to keep out of today's pool. */
 export const DAILY_RECENT_DAYS = 7;
+
+/**
+ * Thrown when the catalog cannot fill a day. Carries the counts so operators
+ * can see how short the catalog is; the HTTP layer turns it into a 503.
+ */
+export class DailyCapacityError extends ServiceUnavailableException {
+  constructor(
+    readonly available: number,
+    readonly required: number = DAILY_LYRIC_COUNT,
+  ) {
+    super(
+      `Not enough lyrics to build a daily challenge: need ${required}, have ${available}`,
+    );
+    this.name = 'DailyCapacityError';
+  }
+}
 
 export interface DailyView {
   date: string;
@@ -51,9 +75,9 @@ export class DailyService {
     if (allIds.length < DAILY_LYRIC_COUNT) {
       // A too-small catalog can't fill a day; surface it loudly instead of
       // shipping a "complete" day with fewer than DAILY_LYRIC_COUNT lyrics.
-      throw new Error(
-        `Not enough lyrics to build a daily challenge: need ${DAILY_LYRIC_COUNT}, have ${allIds.length}`,
-      );
+      // Nothing is inserted, so the day stays uninitialized until the catalog
+      // grows and the next request can build it.
+      throw new DailyCapacityError(allIds.length);
     }
 
     // Keep the last DAILY_RECENT_DAYS of picks out of today's pool so the same
@@ -74,8 +98,13 @@ export class DailyService {
   async view(userId: string, date = utcDay()): Promise<DailyView> {
     const ids = await this.lyricIdsFor(date);
     const mine = await this.attempts.find({ where: { userId, challengeDate: date } });
-    const lyrics = await Promise.all(ids.map((id) => this.lyrics.findById(id)));
-    const view = lyrics.map((lyric) => {
+    const lyrics = await this.lyricsRepo.find({ where: { id: In(ids) }, withDeleted: true });
+    const byId = new Map(lyrics.map((lyric) => [lyric.id, lyric]));
+    const view = ids.map((id) => {
+      const lyric = byId.get(id);
+      if (!lyric) {
+        throw new NotFoundException(`Lyric ${id} not found`);
+      }
       const attempt = mine.find((a) => a.lyricId === lyric.id);
       return {
         id: lyric.id,
@@ -115,8 +144,8 @@ export class DailyService {
       throw new BadRequestException("You've already answered this one today");
     }
     await this.users.awardXp(userId, best.points, best.outcome !== GuessOutcome.MISS);
-    const updatedView = await this.view(userId, date);
-    if (updatedView.complete) {
+    const answered = await this.attempts.count({ where: { userId, challengeDate: date } });
+    if (answered >= ids.length) {
       await this.updateDailyStreak(userId, date);
     }
     return { outcome: best.outcome, points: best.points, title: lyric.title, artist: lyric.artist };
@@ -139,7 +168,19 @@ export class DailyService {
     await this.users.updateDailyStreak(userId, newStreak, date);
   }
 
-  async leaderboard(date = utcDay(), limit = 20) {
+  /**
+   * Today's standings, ordered deterministically: summed points descending,
+   * then username ascending, then userId ascending. The username/userId
+   * tie-breaks make repeated reads return the same ordered users even when a
+   * tied group spans the final visible place.
+   *
+   * `limit` is clamped to [1, DAILY_LEADERBOARD_MAX_LIMIT]; non-finite or
+   * non-numeric values fall back to DAILY_LEADERBOARD_DEFAULT_LIMIT.
+   */
+  async leaderboard(date = utcDay(), limit: number = DAILY_LEADERBOARD_DEFAULT_LIMIT) {
+    const safeLimit = Number.isFinite(limit)
+      ? Math.min(Math.max(Math.trunc(limit), 1), DAILY_LEADERBOARD_MAX_LIMIT)
+      : DAILY_LEADERBOARD_DEFAULT_LIMIT;
     return this.attempts
       .createQueryBuilder('a')
       .select('a.userId', 'userId')
@@ -150,7 +191,9 @@ export class DailyService {
       .groupBy('a.userId')
       .addGroupBy('u.username')
       .orderBy('points', 'DESC')
-      .limit(Math.min(limit, 100))
+      .addOrderBy('u.username', 'ASC')
+      .addOrderBy('a.userId', 'ASC')
+      .limit(safeLimit)
       .getRawMany<{ userId: string; username: string; points: number }>();
   }
 }
