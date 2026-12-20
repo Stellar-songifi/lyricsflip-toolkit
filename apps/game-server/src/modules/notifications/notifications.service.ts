@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { OnEvent } from '@nestjs/event-emitter';
@@ -10,6 +10,32 @@ import { PushService } from '../push/push.service';
 import { GameMode } from '../game/entities/game-session.entity';
 import type { SessionFinishedEvent } from '../game/game.service';
 import { deepLink } from './deep-links';
+
+/** Position in a user's inbox: the last row of the previous page. */
+export interface NotificationCursor {
+  /** UTC, with the microseconds Postgres stores. */
+  createdAt: string;
+  id: string;
+}
+
+const CURSOR_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+const CURSOR_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export function encodeNotificationCursor(cursor: NotificationCursor): string {
+  return Buffer.from(`${cursor.createdAt}|${cursor.id}`).toString('base64url');
+}
+
+/** `null` for anything {@link encodeNotificationCursor} didn't produce. */
+export function decodeNotificationCursor(text: string): NotificationCursor | null {
+  const [createdAt, id, ...rest] = Buffer.from(text, 'base64url').toString('utf8').split('|');
+  if (rest.length || !CURSOR_TIMESTAMP.test(createdAt) || !CURSOR_UUID.test(id ?? '')) return null;
+  // Reject impossible dates here rather than letting Postgres raise on them.
+  const parsed = new Date(createdAt);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 19) !== createdAt.slice(0, 19)) {
+    return null;
+  }
+  return { createdAt, id };
+}
 
 /** Notification types that also go to the user's phone. */
 const PUSHED = new Set(['challenge.invite', 'match.finished', 'wager.stake_requested', 'wager.won', 'wager.lost', 'wager.refunded']);
@@ -125,21 +151,48 @@ export class NotificationsService {
     return delivered;
   }
 
-  findForUser(
+  async findForUser(
     userId: string,
-    options: { limit?: number; offset?: number; unread?: boolean } = {},
-  ): Promise<Notification[]> {
-    const { limit = 50, offset = 0, unread } = options;
-    const where: Record<string, unknown> = { userId };
-    if (unread === true) {
-      where['read'] = false;
+    options: { limit?: number; cursor?: string; unread?: boolean } = {},
+  ): Promise<{ items: Notification[]; nextCursor: string | null }> {
+    const limit = Math.min(options.limit ?? 50, 100);
+    let after: NotificationCursor | null = null;
+    if (options.cursor) {
+      after = decodeNotificationCursor(options.cursor);
+      if (!after) throw new BadRequestException('Invalid cursor');
     }
-    return this.notificationsRepository.find({
-      where: where as Parameters<typeof this.notificationsRepository.find>[0]['where'],
-      order: { createdAt: 'DESC' },
-      take: Math.min(limit, 100),
-      skip: offset,
-    });
+
+    const builder = this.notificationsRepository
+      .createQueryBuilder('n')
+      .where('n.userId = :userId', { userId });
+    if (options.unread === true) {
+      builder.andWhere('n.read = false');
+    }
+    if (after) {
+      builder.andWhere(
+        '(n.createdAt, n.id) < (CAST(:createdAt AS timestamp), CAST(:id AS uuid))',
+        after,
+      );
+    }
+    // A `Date` drops the microseconds Postgres keeps, which would skip or repeat
+    // rows at a page boundary, so the cursor carries the database's text.
+    const { entities, raw } = await builder
+      .addSelect(
+        `to_char(n."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+        'cursor_created_at',
+      )
+      .orderBy('n.createdAt', 'DESC')
+      .addOrderBy('n.id', 'DESC')
+      .limit(limit + 1)
+      .getRawAndEntities();
+
+    const items = entities.slice(0, limit);
+    const last = items[items.length - 1];
+    const nextCursor =
+      entities.length > limit
+        ? encodeNotificationCursor({ createdAt: raw[limit - 1].cursor_created_at, id: last.id })
+        : null;
+    return { items, nextCursor };
   }
 
   countUnread(userId: string): Promise<number> {

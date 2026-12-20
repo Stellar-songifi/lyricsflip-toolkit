@@ -42,6 +42,8 @@ export interface GameSession {
   scores: Record<string, number>;
   /** True when this player has answered the current round and is waiting. */
   answered?: boolean;
+  /** Per-player consecutive-correct count, keyed by userId. */
+  currentStreak?: Record<string, number>;
   createdAt?: string;
   /** Unix timestamp (ms) when the current round's deadline expires, per the server clock. */
   roundEndsAt?: number | null;
