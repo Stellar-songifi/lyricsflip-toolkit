@@ -8,6 +8,11 @@
 //!   [`MAX_REGRESSION_PERCENT`];
 //! - ledger read and write entry counts may not grow at all.
 //!
+//! Costs are tracked per operation so a regression on one path (for example
+//! fee-enabled resolution, a single refund, or sequential claims) is reported
+//! against that operation by name. The baseline file also records the `rustc`
+//! and `soroban-sdk` versions the measurements were taken with.
+//!
 //! Run with `cargo test --release-wasm` equivalents in CI:
 //!
 //! ```sh
@@ -35,11 +40,19 @@ use std::vec::Vec;
 /// Allowed growth for instructions and memory before CI fails.
 pub const MAX_REGRESSION_PERCENT: i64 = 15;
 
+/// Allowed growth for ledger read/write entry counts before CI fails.
+pub const MAX_ENTRY_REGRESSION_PERCENT: i64 = 0;
+
 const BASELINE_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/cost-baseline.txt");
 const WASM_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../target/wasm32v1-none/release/pvp_escrow.wasm"
 );
+
+/// Compiler version the baseline was recorded with.
+const RUSTC_VERSION: &str = env!("RUSTC_VERSION");
+/// `soroban-sdk` version the baseline was recorded with.
+const SOROBAN_SDK_VERSION: &str = env!("SOROBAN_SDK_VERSION");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Cost {
@@ -130,6 +143,24 @@ fn measure() -> BTreeMap<&'static str, Cost> {
     f.escrow.refund(&f.session_id);
     costs.insert("refund", last(&f.env));
 
+    // Fee-enabled resolution: the winner payout is split with the fee recipient.
+    let f = fixture();
+    let fee_recipient = Address::generate(&f.env);
+    f.escrow.open_pot(
+        &f.session_id,
+        &f.player_a,
+        &f.player_b,
+        &f.token,
+        &500,
+        &1_000,
+    );
+    f.escrow.stake(&f.session_id, &f.player_a);
+    f.escrow.stake(&f.session_id, &f.player_b);
+    f.escrow.resolve_with_fee(&f.session_id, &f.player_a, &fee_recipient, &100);
+    costs.insert("resolve_with_fee", last(&f.env));
+    assert_eq!(f.escrow.get_pot(&f.session_id).status, PotStatus::Resolved);
+
+    // Single refund claim after the deadline.
     let f = fixture();
     f.escrow.open_pot(
         &f.session_id,
@@ -145,6 +176,25 @@ fn measure() -> BTreeMap<&'static str, Cost> {
     f.escrow.claim_refund(&f.session_id, &f.player_a);
     costs.insert("claim_refund", last(&f.env));
 
+    // Sequential claims: both stakers claim their refund one after the other.
+    let f = fixture();
+    f.escrow.open_pot(
+        &f.session_id,
+        &f.player_a,
+        &f.player_b,
+        &f.token,
+        &500,
+        &1_000,
+    );
+    f.escrow.stake(&f.session_id, &f.player_a);
+    f.escrow.stake(&f.session_id, &f.player_b);
+    let deadline = f.escrow.get_pot(&f.session_id).deadline_ledger;
+    f.env.ledger().set_sequence_number(deadline + 1);
+    f.escrow.claim_refund(&f.session_id, &f.player_a);
+    costs.insert("claim_refund_first", last(&f.env));
+    f.escrow.claim_refund(&f.session_id, &f.player_b);
+    costs.insert("claim_refund_second", last(&f.env));
+
     let f = fixture();
     f.escrow.pause();
     costs.insert("pause", last(&f.env));
@@ -154,6 +204,8 @@ fn measure() -> BTreeMap<&'static str, Cost> {
 
 fn render(costs: &BTreeMap<&'static str, Cost>) -> String {
     let mut out = String::from("# entry_point instructions mem_bytes read_entries write_entries\n");
+    out += &format!("# rustc {RUSTC_VERSION}\n");
+    out += &format!("# soroban-sdk {SOROBAN_SDK_VERSION}\n");
     for (name, c) in costs {
         out += &format!(
             "{name} {} {} {} {}\n",
@@ -184,6 +236,10 @@ fn parse(text: &str) -> BTreeMap<String, Cost> {
 
 fn grew_too_much(old: i64, new: i64) -> bool {
     new * 100 > old * (100 + MAX_REGRESSION_PERCENT)
+}
+
+fn entries_grew_too_much(old: u32, new: u32) -> bool {
+    i64::from(new) * 100 > i64::from(old) * (100 + MAX_ENTRY_REGRESSION_PERCENT)
 }
 
 #[test]
@@ -218,15 +274,15 @@ fn cost_regression_gate() {
                 old.mem_bytes, now.mem_bytes
             ));
         }
-        if now.read_entries > old.read_entries {
+        if entries_grew_too_much(old.read_entries, now.read_entries) {
             problems.push(format!(
-                "{name}: ledger reads {} -> {}",
+                "{name}: ledger reads {} -> {} (> {MAX_ENTRY_REGRESSION_PERCENT}%)",
                 old.read_entries, now.read_entries
             ));
         }
-        if now.write_entries > old.write_entries {
+        if entries_grew_too_much(old.write_entries, now.write_entries) {
             problems.push(format!(
-                "{name}: ledger writes {} -> {}",
+                "{name}: ledger writes {} -> {} (> {MAX_ENTRY_REGRESSION_PERCENT}%)",
                 old.write_entries, now.write_entries
             ));
         }
@@ -234,7 +290,7 @@ fn cost_regression_gate() {
     std::println!("{}", render(&costs));
     assert!(
         problems.is_empty(),
-        "resource regressions against cost-baseline.txt:\n{}\nIf intended, refresh the baseline with UPDATE_COST_BASELINE=1.",
+        "resource regressions against cost-baseline.txt (rustc {RUSTC_VERSION}, soroban-sdk {SOROBAN_SDK_VERSION}):\n{}\nIf intended, refresh the baseline with UPDATE_COST_BASELINE=1.",
         problems.join("\n")
     );
 }
@@ -243,4 +299,6 @@ fn cost_regression_gate() {
 fn the_threshold_check_is_strict_above_the_limit() {
     assert!(!grew_too_much(1_000, 1_150));
     assert!(grew_too_much(1_000, 1_151));
+    assert!(!entries_grew_too_much(4, 4));
+    assert!(entries_grew_too_much(4, 5));
 }

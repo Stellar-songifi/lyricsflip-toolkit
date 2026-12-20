@@ -1,19 +1,24 @@
-//! Model-based property test for the pot state machine (#75).
+//! Model-based property test for the pot state machine (#75, #374).
 //!
 //! Generates random sequences of `open_pot`, `stake` (either player, any
 //! order), `resolve`, `refund`, `claim_refund`, ledger jumps across
-//! `deadline_ledger` and fee changes over a few pots, runs them against the
-//! contract (calls that fail are fine), and after **every** step checks:
+//! `deadline_ledger` and fee changes over several pots and several tokens,
+//! runs them against the contract (calls that fail are fine), and after
+//! **every** step checks:
 //!
-//! 1. the escrow's token balance equals the sum of `stake_amount` over every
-//!    staked flag of every non-terminal pot (`Open`/`Staked`);
+//! 1. each token's escrow balance equals the sum of `stake_amount` over every
+//!    staked flag of every non-terminal pot (`Open`/`Staked`) that uses that
+//!    token;
 //! 2. a pot's status only moves forward: `Open → Staked → {Resolved,
 //!    Refunded}` or `Open → Refunded`, never backwards or out of a terminal
 //!    state, and a staked flag is never set again once the pot is terminal;
 //! 3. no money is created or lost: players + escrow + fee recipient always
-//!    hold exactly what was minted;
+//!    hold exactly what was minted, per token;
 //! 4. no player is paid twice: what left a pot is never more than what went in,
-//!    and a terminal pot has paid out exactly what it took in.
+//!    and a terminal pot has paid out exactly what it took in;
+//! 5. an independent per-`(pot, token)` reference model tracks deposits,
+//!    stakes, refunds, payouts and participant flags, and reconciles with the
+//!    contract's per-pot state and per-token balances after every step.
 //!
 //! 256 cases with a fixed seed, so CI is deterministic. Raise
 //! `PROPTEST_CASES` locally to search harder.
@@ -29,12 +34,13 @@ use soroban_sdk::{token, Address, BytesN, Env};
 use std::vec::Vec;
 
 const POTS: u8 = 3;
+const TOKENS: u8 = 2;
 const START_BALANCE: i128 = 1_000_000;
 const TIMEOUT: u32 = 100;
 
 #[derive(Clone, Debug)]
 enum Op {
-    Open { pot: u8, stake: i128 },
+    Open { pot: u8, token: u8, stake: i128 },
     Stake { pot: u8, b: bool },
     Resolve { pot: u8, b_wins: bool },
     Refund { pot: u8 },
@@ -45,8 +51,10 @@ enum Op {
 
 fn op() -> impl Strategy<Value = Op> {
     let pot = 0..POTS;
+    let token = 0..TOKENS;
     prop_oneof![
-        2 => (pot.clone(), 1i128..10_000).prop_map(|(pot, stake)| Op::Open { pot, stake }),
+        2 => (pot.clone(), token, 1i128..10_000)
+            .prop_map(|(pot, token, stake)| Op::Open { pot, token, stake }),
         4 => (pot.clone(), any::<bool>()).prop_map(|(pot, b)| Op::Stake { pot, b }),
         2 => (pot.clone(), any::<bool>()).prop_map(|(pot, b_wins)| Op::Resolve { pot, b_wins }),
         1 => pot.clone().prop_map(|pot| Op::Refund { pot }),
@@ -56,16 +64,50 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
+/// Independent reference model for a single `(pot, token)` pair.
+///
+/// It is driven purely by the observed contract state and the escrow's
+/// balance deltas, never by the contract's own bookkeeping, so a transfer
+/// attributed to the wrong pot or token shows up as a mismatch.
+#[derive(Clone, Debug, Default)]
+struct PotModel {
+    token: u8,
+    stake_amount: i128,
+    a_staked: bool,
+    b_staked: bool,
+    /// Tokens that entered the escrow for this pot.
+    deposited: i128,
+    /// Tokens that left the escrow for this pot.
+    withdrawn: i128,
+    /// Tokens still held by the escrow on behalf of this pot.
+    held: i128,
+}
+
+impl PotModel {
+    fn new(token: u8, stake_amount: i128) -> Self {
+        PotModel {
+            token,
+            stake_amount,
+            ..PotModel::default()
+        }
+    }
+
+    fn live_stake(&self) -> i128 {
+        self.stake_amount * (self.a_staked as i128 + self.b_staked as i128)
+    }
+}
+
 struct World<'a> {
     env: Env,
     escrow: PvpEscrowClient<'a>,
-    token: token::Client<'a>,
+    tokens: Vec<token::Client<'a>>,
     players: Vec<(Address, Address)>,
     treasury: Address,
-    /// Per pot: last observed status, tokens in, tokens out.
+    /// Per pot: last observed status.
     seen: Vec<Option<PotStatus>>,
-    paid_in: Vec<i128>,
-    paid_out: Vec<i128>,
+    /// Per pot: the independent reference model, keyed by the token the pot
+    /// was opened with.
+    models: Vec<Option<PotModel>>,
 }
 
 fn session(env: &Env, pot: u8) -> BytesN<16> {
@@ -79,36 +121,51 @@ impl World<'_> {
         env.cost_estimate().budget().reset_unlimited();
         let admin = Address::generate(&env);
         let resolver = Address::generate(&env);
-        let sac = env.register_stellar_asset_contract_v2(admin.clone());
-        let minter = token::StellarAssetClient::new(&env, &sac.address());
-        let players: Vec<(Address, Address)> = (0..POTS)
-            .map(|_| {
+        let mut tokens = Vec::new();
+        let mut players: Vec<(Address, Address)> = Vec::new();
+        for _ in 0..TOKENS {
+            let sac = env.register_stellar_asset_contract_v2(admin.clone());
+            let minter = token::StellarAssetClient::new(&env, &sac.address());
+            for _ in 0..POTS {
                 let a = Address::generate(&env);
                 let b = Address::generate(&env);
                 minter.mint(&a, &START_BALANCE);
                 minter.mint(&b, &START_BALANCE);
-                (a, b)
-            })
-            .collect();
-        let id = env.register(PvpEscrow, (&admin, &resolver, &sac.address()));
+                players.push((a, b));
+            }
+            tokens.push(token::Client::new(&env, &sac.address()));
+        }
+        let id = env.register(PvpEscrow, (&admin, &resolver, &tokens[0].address));
         World {
             escrow: PvpEscrowClient::new(&env, &id),
-            token: token::Client::new(&env, &sac.address()),
+            tokens,
             treasury: Address::generate(&env),
             players,
             seen: (0..POTS).map(|_| None).collect(),
-            paid_in: (0..POTS as usize).map(|_| 0).collect(),
-            paid_out: (0..POTS as usize).map(|_| 0).collect(),
+            models: (0..POTS).map(|_| None).collect(),
             env,
         }
     }
 
-    fn escrow_balance(&self) -> i128 {
-        self.token.balance(&self.escrow.address)
+    fn token(&self, token: u8) -> &token::Client<'_> {
+        &self.tokens[token as usize]
+    }
+
+    fn escrow_balance(&self, token: u8) -> i128 {
+        self.token(token).balance(&self.escrow.address)
+    }
+
+    fn player(&self, pot: u8, b: bool) -> &Address {
+        let (pa, pb) = &self.players[pot as usize];
+        if b {
+            pb
+        } else {
+            pa
+        }
     }
 
     fn apply(&mut self, op: &Op) {
-        let before = self.escrow_balance();
+        let before: Vec<i128> = (0..TOKENS).map(|t| self.escrow_balance(t)).collect();
         let pot = match op {
             Op::Open { pot, .. }
             | Op::Stake { pot, .. }
@@ -118,33 +175,30 @@ impl World<'_> {
             _ => None,
         };
         match op {
-            Op::Open { pot, stake } => {
+            Op::Open { pot, token, stake } => {
                 let (a, b) = &self.players[*pot as usize];
                 let _ = self.escrow.try_open_pot(
                     &session(&self.env, *pot),
                     a,
                     b,
-                    &self.token.address,
+                    &self.token(*token).address,
                     stake,
                     &TIMEOUT,
                 );
             }
             Op::Stake { pot, b } => {
-                let (pa, pb) = &self.players[*pot as usize];
-                let player = if *b { pb } else { pa };
+                let player = self.player(*pot, *b);
                 let _ = self.escrow.try_stake(&session(&self.env, *pot), player);
             }
             Op::Resolve { pot, b_wins } => {
-                let (pa, pb) = &self.players[*pot as usize];
-                let winner = if *b_wins { pb } else { pa };
+                let winner = self.player(*pot, *b_wins);
                 let _ = self.escrow.try_resolve(&session(&self.env, *pot), winner);
             }
             Op::Refund { pot } => {
                 let _ = self.escrow.try_refund(&session(&self.env, *pot));
             }
             Op::Claim { pot, b } => {
-                let (pa, pb) = &self.players[*pot as usize];
-                let player = if *b { pb } else { pa };
+                let player = self.player(*pot, *b);
                 let _ = self
                     .escrow
                     .try_claim_refund(&session(&self.env, *pot), player);
@@ -163,21 +217,40 @@ impl World<'_> {
             }
         }
         // Attribute the escrow's balance change to the pot the call touched.
-        let delta = self.escrow_balance() - before;
+        let deltas: Vec<i128> = (0..TOKENS)
+            .map(|t| self.escrow_balance(t) - before[t as usize])
+            .collect();
         if let Some(p) = pot {
+            let model = self.models[p as usize].as_mut().unwrap_or_else(|| {
+                panic!("{op:?} touched pot {p} before it was opened")
+            });
+            let token = model.token;
+            for (t, delta) in deltas.iter().enumerate() {
+                if t as u8 != token {
+                    assert_eq!(
+                        *delta, 0,
+                        "{op:?} moved token {t} funds for pot {p} opened with token {token}"
+                    );
+                }
+            }
+            let delta = deltas[token as usize];
             if delta > 0 {
-                self.paid_in[p as usize] += delta;
+                model.deposited += delta;
+                model.held += delta;
             } else {
-                self.paid_out[p as usize] += -delta;
+                model.withdrawn += -delta;
+                model.held -= -delta;
             }
         } else {
-            assert_eq!(delta, 0, "{op:?} moved escrow funds");
+            for (t, delta) in deltas.iter().enumerate() {
+                assert_eq!(*delta, 0, "{op:?} moved token {t} escrow funds");
+            }
         }
     }
 
     fn check(&mut self, op: &Op) {
-        // 1. balance == sum of live stakes
-        let mut live = 0i128;
+        // 1. per-token balance == sum of live stakes for that token
+        let mut live: Vec<i128> = (0..TOKENS).map(|_| 0).collect();
         for p in 0..POTS {
             let pot = match self.escrow.try_get_pot(&session(&self.env, p)) {
                 Ok(Ok(pot)) => pot,
@@ -191,9 +264,29 @@ impl World<'_> {
                 other => panic!("get_pot failed: {other:?}"),
             };
             let terminal = matches!(pot.status, PotStatus::Resolved | PotStatus::Refunded);
+            let model = self.models[p as usize]
+                .as_mut()
+                .unwrap_or_else(|| panic!("pot {p} exists without a model after {op:?}"));
+            // 5. the reference model agrees with the contract's pot state
+            assert_eq!(
+                model.stake_amount, pot.stake_amount,
+                "pot {p} stake amount mismatch after {op:?}"
+            );
+            assert_eq!(
+                model.a_staked, pot.player_a_staked,
+                "pot {p} player A flag mismatch after {op:?}"
+            );
+            assert_eq!(
+                model.b_staked, pot.player_b_staked,
+                "pot {p} player B flag mismatch after {op:?}"
+            );
+            assert_eq!(
+                model.live_stake(),
+                model.held,
+                "pot {p} model held balance != live stake after {op:?}"
+            );
             if !terminal {
-                live +=
-                    pot.stake_amount * (pot.player_a_staked as i128 + pot.player_b_staked as i128);
+                live[model.token as usize] += model.live_stake();
             }
             // 2. forward-only status
             if let Some(prev) = self.seen[p as usize] {
@@ -213,33 +306,41 @@ impl World<'_> {
                 );
                 // 4. a settled pot paid out exactly what it took in
                 assert_eq!(
-                    self.paid_in[p as usize], self.paid_out[p as usize],
+                    model.deposited, model.withdrawn,
                     "terminal pot {p} in/out mismatch after {op:?}"
+                );
+                assert_eq!(
+                    model.held, 0,
+                    "terminal pot {p} still holds funds after {op:?}"
                 );
             }
             // 4. never paid out more than it took in
             assert!(
-                self.paid_out[p as usize] <= self.paid_in[p as usize],
+                model.withdrawn <= model.deposited,
                 "pot {p} paid out more than it took in after {op:?}"
             );
             self.seen[p as usize] = Some(pot.status);
         }
-        assert_eq!(
-            self.escrow_balance(),
-            live,
-            "escrow balance != live stakes after {op:?}"
-        );
-
-        // 3. conservation
-        let mut total = self.escrow_balance() + self.token.balance(&self.treasury);
-        for (a, b) in &self.players {
-            total += self.token.balance(a) + self.token.balance(b);
+        for t in 0..TOKENS {
+            assert_eq!(
+                self.escrow_balance(t),
+                live[t as usize],
+                "escrow token {t} balance != live stakes after {op:?}"
+            );
         }
-        assert_eq!(
-            total,
-            2 * START_BALANCE * POTS as i128,
-            "tokens created or lost after {op:?}"
-        );
+
+        // 3. conservation, per token
+        for t in 0..TOKENS {
+            let mut total = self.escrow_balance(t) + self.token(t).balance(&self.treasury);
+            for (a, b) in &self.players {
+                total += self.token(t).balance(a) + self.token(t).balance(b);
+            }
+            assert_eq!(
+                total,
+                2 * START_BALANCE * POTS as i128,
+                "token {t} created or lost after {op:?}"
+            );
+        }
     }
 }
 
@@ -259,4 +360,40 @@ proptest! {
             world.check(op);
         }
     }
+}
+
+/// Seeded regression: a resolved pot and a partially refunded pot coexist in
+/// the same trace, on different tokens, with shared players.
+#[test]
+fn resolved_and_partially_refunded_pots_reconcile_per_token() {
+    let mut world = World::new();
+    let ops = [
+        // Pot 0 on token 0: both stake, then resolve.
+        Op::Open { pot: 0, token: 0, stake: 1_000 },
+        Op::Stake { pot: 0, b: false },
+        Op::Stake { pot: 0, b: true },
+        Op::Resolve { pot: 0, b_wins: true },
+        // Pot 1 on token 1: both stake, then refund; only A claims.
+        Op::Open { pot: 1, token: 1, stake: 2_500 },
+        Op::Stake { pot: 1, b: false },
+        Op::Stake { pot: 1, b: true },
+        Op::Refund { pot: 1 },
+        Op::Claim { pot: 1, b: false },
+        // Pot 2 on token 0: opened but never staked, so it stays live.
+        Op::Open { pot: 2, token: 0, stake: 500 },
+    ];
+    for op in &ops {
+        world.apply(op);
+        world.check(op);
+    }
+    // The partially refunded pot still holds B's stake.
+    let model = world.models[1].as_ref().unwrap();
+    assert_eq!(model.deposited, 5_000);
+    assert_eq!(model.withdrawn, 2_500);
+    assert_eq!(model.held, 2_500);
+    assert!(model.a_staked && model.b_staked);
+    // The resolved pot is fully settled.
+    let resolved = world.models[0].as_ref().unwrap();
+    assert_eq!(resolved.deposited, resolved.withdrawn);
+    assert_eq!(resolved.held, 0);
 }

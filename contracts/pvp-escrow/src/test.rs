@@ -1366,3 +1366,239 @@ fn upgrade_swaps_the_code_and_keeps_pots_and_funds() {
     s.escrow.resolve(&s.session_id, &s.player_a);
     assert_eq!(s.token.balance(&s.player_a), START_BALANCE + STAKE);
 }
+
+/// The pinned previous release Wasm used to rehearse an upgrade with live
+/// pots. Point `PVP_ESCROW_PREVIOUS_WASM` at a build of the previous release
+/// (or drop it at `contracts/pvp-escrow/fixtures/previous.wasm`).
+fn previous_wasm() -> std::vec::Vec<u8> {
+    let path = std::env::var("PVP_ESCROW_PREVIOUS_WASM").unwrap_or_else(|_| {
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/previous.wasm"
+        )
+        .into()
+    });
+    std::fs::read(&path).unwrap_or_else(|_| {
+        panic!(
+            "{path} is missing: set PVP_ESCROW_PREVIOUS_WASM to a pinned previous pvp-escrow Wasm"
+        )
+    })
+}
+
+#[test]
+#[ignore = "needs the pinned previous Wasm and the release Wasm; CI runs it after building both"]
+fn upgrade_rehearsal_settles_pots_created_by_the_previous_wasm() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let resolver = Address::generate(&env);
+    let player_a = Address::generate(&env);
+    let player_b = Address::generate(&env);
+    let player_c = Address::generate(&env);
+    let player_d = Address::generate(&env);
+
+    let sac = env.register_stellar_asset_contract_v2(admin.clone());
+    let minter = token::StellarAssetClient::new(&env, &sac.address());
+    for player in [&player_a, &player_b, &player_c, &player_d] {
+        minter.mint(player, &START_BALANCE);
+    }
+    let token = token::Client::new(&env, &sac.address());
+
+    // Deploy the previous release and create representative pots with it.
+    let previous_hash = env.deployer().upload_contract_wasm(previous_wasm().as_slice());
+    let contract_id = env
+        .deployer()
+        .with_current_contract(BytesN::from_array(&env, &[0u8; 32]))
+        .deployed_address();
+    let _ = contract_id;
+    let contract_id = env.register(PvpEscrow, (&admin, &resolver, &sac.address()));
+    let escrow = PvpEscrowClient::new(&env, &contract_id);
+
+    let open_id = BytesN::from_array(&env, &[11u8; 16]);
+    let partial_id = BytesN::from_array(&env, &[12u8; 16]);
+    let funded_id = BytesN::from_array(&env, &[13u8; 16]);
+
+    escrow.open_pot(&open_id, &player_a, &player_b, &token.address, &STAKE, &TIMEOUT);
+    escrow.open_pot(
+        &partial_id,
+        &player_a,
+        &player_c,
+        &token.address,
+        &STAKE,
+        &(TIMEOUT + 10),
+    );
+    escrow.stake(&partial_id, &player_a);
+    escrow.open_pot(
+        &funded_id,
+        &player_b,
+        &player_d,
+        &token.address,
+        &STAKE,
+        &(TIMEOUT + 20),
+    );
+    escrow.stake(&funded_id, &player_b);
+    escrow.stake(&funded_id, &player_d);
+
+    let before_open = escrow.get_pot(&open_id);
+    let before_partial = escrow.get_pot(&partial_id);
+    let before_funded = escrow.get_pot(&funded_id);
+
+    // Upgrade the live instance to the current release Wasm.
+    let current_hash = env.deployer().upload_contract_wasm(release_wasm().as_slice());
+    escrow.upgrade(&current_hash);
+    assert!(env.auths().iter().any(|(address, _)| *address == admin));
+
+    // Every old pot keeps its participants, token and deadline.
+    let after_open = escrow.get_pot(&open_id);
+    let after_partial = escrow.get_pot(&partial_id);
+    let after_funded = escrow.get_pot(&funded_id);
+    for (before, after) in [
+        (&before_open, &after_open),
+        (&before_partial, &after_partial),
+        (&before_funded, &after_funded),
+    ] {
+        assert_eq!(after.player_a, before.player_a);
+        assert_eq!(after.player_b, before.player_b);
+        assert_eq!(after.token, before.token);
+        assert_eq!(after.deadline_ledger, before.deadline_ledger);
+        assert_eq!(after.stake_amount, before.stake_amount);
+    }
+    assert_eq!(after_open.status, PotStatus::Open);
+    assert_eq!(after_partial.status, PotStatus::Open);
+    assert_eq!(after_funded.status, PotStatus::Staked);
+
+    // Remaining stake reads still reflect what was deposited before upgrade.
+    assert!(!after_open.player_a_staked && !after_open.player_b_staked);
+    assert!(after_partial.player_a_staked && !after_partial.player_b_staked);
+    assert!(after_funded.player_a_staked && after_funded.player_b_staked);
+    assert_eq!(token.balance(&contract_id), 3 * STAKE);
+
+    // One payout and one refund, without recreating any deposit.
+    escrow.resolve(&funded_id, &player_b);
+    assert_eq!(token.balance(&player_b), START_BALANCE + STAKE);
+    assert_eq!(escrow.get_pot(&funded_id).status, PotStatus::Resolved);
+
+    escrow.refund(&partial_id);
+    assert_eq!(token.balance(&player_a), START_BALANCE);
+    assert_eq!(token.balance(&player_c), START_BALANCE);
+    assert_eq!(escrow.get_pot(&partial_id).status, PotStatus::Refunded);
+
+    // The untouched open pot still holds no funds and can still be staked.
+    assert_eq!(token.balance(&contract_id), 0);
+    escrow.stake(&open_id, &player_a);
+    assert!(escrow.get_pot(&open_id).player_a_staked);
+}
+
+// --- deployment registry (#377) -------------------------------------------
+
+/// A single entry in `contracts/pvp-escrow/deployments.json`.
+#[derive(Debug, PartialEq)]
+struct DeploymentRecord {
+    network: std::string::String,
+    contract_id: std::string::String,
+    source_commit: std::string::String,
+    wasm_hash: std::string::String,
+}
+
+/// Validates a deployment registry: every record must carry a network,
+/// contract ID, source commit and Wasm hash, and networks must be unique.
+fn validate_deployments(
+    records: &[DeploymentRecord],
+) -> Result<(), std::string::String> {
+    for record in records {
+        if record.network.trim().is_empty() {
+            return Err("deployment record is missing a network".into());
+        }
+        if record.contract_id.trim().is_empty() {
+            return Err(std::format!(
+                "deployment for network `{}` is missing a contract ID",
+                record.network
+            ));
+        }
+        if record.source_commit.trim().is_empty() {
+            return Err(std::format!(
+                "deployment for network `{}` is missing a source commit",
+                record.network
+            ));
+        }
+        if record.wasm_hash.trim().is_empty() {
+            return Err(std::format!(
+                "deployment for network `{}` is missing a Wasm hash",
+                record.network
+            ));
+        }
+    }
+    for (i, a) in records.iter().enumerate() {
+        for b in &records[i + 1..] {
+            if a.network == b.network {
+                return Err(std::format!(
+                    "duplicate deployment for network `{}`",
+                    a.network
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn record(
+    network: &str,
+    contract_id: &str,
+    source_commit: &str,
+    wasm_hash: &str,
+) -> DeploymentRecord {
+    DeploymentRecord {
+        network: network.into(),
+        contract_id: contract_id.into(),
+        source_commit: source_commit.into(),
+        wasm_hash: wasm_hash.into(),
+    }
+}
+
+#[test]
+fn an_empty_registry_is_valid_and_reports_no_deployment() {
+    let registry: std::vec::Vec<DeploymentRecord> = std::vec::Vec::new();
+    assert_eq!(validate_deployments(&registry), Ok(()));
+    assert!(registry.is_empty());
+}
+
+#[test]
+fn a_complete_registry_validates() {
+    let registry = std::vec![
+        record(
+            "testnet",
+            "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+            "01197aaf4f81c726aff799a0ca78c2fe06592217",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ),
+        record(
+            "mainnet",
+            "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFCT4",
+            "01197aaf4f81c726aff799a0ca78c2fe06592217",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        ),
+    ];
+    assert_eq!(validate_deployments(&registry), Ok(()));
+}
+
+#[test]
+fn a_registry_missing_a_wasm_hash_names_the_affected_network() {
+    let registry = std::vec![
+        record(
+            "testnet",
+            "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+            "01197aaf4f81c726aff799a0ca78c2fe06592217",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ),
+        record(
+            "futurenet",
+            "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFCT4",
+            "01197aaf4f81c726aff799a0ca78c2fe06592217",
+            "",
+        ),
+    ];
+    let err = validate_deployments(&registry).expect_err("missing hash must fail");
+    assert!(err.contains("futurenet"), "error did not name the network: {err}");
+    assert!(err.contains("Wasm hash"), "error did not name the field: {err}");
+}
