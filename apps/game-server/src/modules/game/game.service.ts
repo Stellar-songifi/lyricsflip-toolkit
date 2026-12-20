@@ -69,6 +69,9 @@ export interface SessionFinishedEvent {
 /** Most rooms one discovery request returns. */
 const OPEN_ROOMS_LIMIT = 50;
 
+/** Most due sessions one round-expiry scan closes. */
+export const DUE_ROUNDS_SCAN_LIMIT = 100;
+
 /** A room waiting in its lobby with a free seat. */
 export interface OpenRoom {
   id: string;
@@ -447,13 +450,12 @@ export class GameService {
         lock: { mode: 'pessimistic_write' },
       });
       if (!session) return null;
+      // Waiting rooms (and finished/cancelled sessions) are never touched.
       if (session.status !== GameSessionStatus.ACTIVE) return null;
+      // Re-check the deadline under the row lock: a second worker that waited
+      // on the lock sees the round already advanced and its fresh deadline.
       if (!session.roundStartedAt || this.now() < deadlineOf(session)) return null;
 
-      // Award 0 to any player who hasn't answered yet this round. We track
-      // "answered" by checking whether scores changed in this round; since we
-      // can't distinguish that from earlier rounds on a plain score field, we
-      // close the round for everyone — the round advancement is the closure.
       const advance = await this.advanceRound(manager, session);
       return { session, ...advance };
     });
@@ -462,9 +464,46 @@ export class GameService {
 
     const { session, justFinished, nextLyric } = locked;
 
-    if (justFinished) this.emitFinished(session);
-    if (nextLyric) this.eventEmitter.emit('round.advanced', { sessionId, lyric: nextLyric });
+    if (justFinished) {
+      this.emitFinished(session);
+    } else if (nextLyric) {
+      this.eventEmitter.emit('round.advanced', { sessionId, lyric: nextLyric });
+    }
     return true;
+  }
+
+  /**
+   * Bounded scan of active sessions whose round deadline has passed. Each
+   * candidate is closed through {@link closeExpiredRound}, which re-checks the
+   * deadline under a row lock, so simultaneous workers advance a round once.
+   */
+  async closeDueRounds(limit = DUE_ROUNDS_SCAN_LIMIT): Promise<number> {
+    const now = this.now();
+    const due = await this.primarySessions
+      .createQueryBuilder('session')
+      .where('session.status = :status', { status: GameSessionStatus.ACTIVE })
+      .andWhere('session.roundStartedAt IS NOT NULL')
+      .andWhere(
+        "session.roundStartedAt + (session.roundSeconds * interval '1 second') <= :now",
+        { now: new Date(now) },
+      )
+      .orderBy('session.roundStartedAt', 'ASC')
+      .take(limit)
+      .getMany();
+
+    let closed = 0;
+    for (const session of due) {
+      try {
+        if (await this.closeExpiredRound(session.id)) closed += 1;
+      } catch (err) {
+        this.logger.warn(
+          `Failed to close expired round for session ${session.id}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
+    return closed;
   }
 
   /**
@@ -483,10 +522,12 @@ export class GameService {
    * player who has already answered the current round is rejected with
    * `400 Already answered` until the round advances.
    */
-  async submitGuess(sessionId: string, userId: string, guessText: string): Promise<GuessResult> {
-    // Locked phase: validate, score and mutate the session row. Nothing is
-    // emitted and no XP is credited until this transaction commits, so a
-    // failed save leaves no success event behind.
+  async submitGuess(
+    sessionId: string,
+    userId: string,
+    guessText: string,
+    expectedRound?: number,
+  ): Promise<GuessResult> {
     const locked = await this.sessionsRepository.manager.transaction(async (manager) => {
       const session = await this.lockSession(manager, sessionId);
       if (session.status !== GameSessionStatus.ACTIVE) {
@@ -497,6 +538,18 @@ export class GameService {
       }
       if (!session.playerIds.includes(userId)) {
         throw new BadRequestException('Player is not part of this session');
+      }
+      // A guess is bound to the round the client was showing. A stale request
+      // (the round already advanced) is rejected without touching the current
+      // round, and the client is told which round to reload (issue #294).
+      if (expectedRound !== undefined && expectedRound !== session.currentRound) {
+        throw new ConflictException({
+          statusCode: 409,
+          error: 'Conflict',
+          message: 'Round has already advanced; reload the current card',
+          code: 'STALE_ROUND',
+          currentRound: session.currentRound,
+        });
       }
 
       const roundAnswers = session.roundAnswers ?? {};
@@ -541,11 +594,11 @@ export class GameService {
       const isSolo = session.mode === GameMode.SOLO;
       const cap = this.configService.get('soloXpCap', { infer: true });
       const xpAwardedSoFar = session.xpAwarded?.[userId] ?? 0;
-      const remaining = isSolo ? Math.max(0, cap - xpAwardedSoFar) : finalPoints;
-      const xpAward = isSolo ? Math.min(finalPoints, remaining) : finalPoints;
-      const capHit = isSolo && xpAward < finalPoints;
+      const remaining = isSolo ? Math.max(0, cap - xpAwardedSoFar) : points;
+      const xpAward = isSolo ? Math.min(points, remaining) : points;
+      const capHit = isSolo && xpAward < points;
 
-      session.scores[userId] = alreadyAwarded + finalPoints;
+      session.scores[userId] = alreadyAwarded + points;
       session.xpAwarded = { ...(session.xpAwarded ?? {}), [userId]: xpAwardedSoFar + xpAward };
 
       // Record this player's answer for the current round.

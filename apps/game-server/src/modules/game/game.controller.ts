@@ -79,6 +79,6 @@ export class GameController {
 
   @Post('guess')
   submitGuess(@CurrentUserId() userId: string, @Body() dto: SubmitGuessDto) {
-    return this.gameService.submitGuess(dto.sessionId, userId, dto.guess);
+    return this.gameService.submitGuess(dto.sessionId, userId, dto.guess, dto.round);
   }
 }

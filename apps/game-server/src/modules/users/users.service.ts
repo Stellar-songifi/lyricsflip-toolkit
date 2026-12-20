@@ -144,10 +144,12 @@ export class UsersService {
     userId: string,
     xpGained: number,
     wasCorrect: boolean,
-    source = 'guess',
+    sourceOrManager: string | EntityManager = 'guess',
   ): Promise<User> {
-    return this.usersRepository.manager.transaction(async (manager) => {
-      await manager
+    const source = typeof sourceOrManager === 'string' ? sourceOrManager : 'guess';
+    const manager = typeof sourceOrManager === 'string' ? undefined : sourceOrManager;
+    const run = async (m: EntityManager): Promise<User> => {
+      await m
         .createQueryBuilder()
         .update(User)
         .set({
@@ -161,19 +163,23 @@ export class UsersService {
 
       // The ledger row shares this transaction with the lifetime total, so a
       // rolled-back award leaves neither behind (issue #281).
-      await manager.insert(XpEvent, { userId, xp: xpGained, source });
+      await m.insert(XpEvent, { userId, xp: xpGained, source });
 
-      const user = await manager.findOne(User, { where: { id: userId } });
+      const user = await m.findOne(User, { where: { id: userId } });
       if (!user) {
         throw new NotFoundException(`User ${userId} not found`);
       }
       const level = levelForXp(user.xp);
       if (user.level !== level) {
-        await manager.update(User, { id: userId }, { level });
+        await m.update(User, { id: userId }, { level });
         user.level = level;
       }
       return user;
-    });
+    };
+
+    // When a caller supplies its own transaction manager, join it so the XP
+    // write commits or rolls back with the caller's work (issue #295).
+    return manager ? run(manager) : this.usersRepository.manager.transaction(run);
   }
 
   /** Counts one finished session for each player (issue #97). */

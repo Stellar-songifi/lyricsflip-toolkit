@@ -256,8 +256,8 @@ export function createApi(
       start: (id: string) => request<GameSession>('POST', `/game/sessions/${id}/start`),
       get: (id: string) => request<GameSession>('GET', `/game/sessions/${id}`),
       lyric: (id: string) => request<PublicLyric>('GET', `/game/sessions/${id}/lyric`),
-      guess: (sessionId: string, guess: string) =>
-        request<GuessResult>('POST', '/game/guess', { sessionId, guess }),
+      guess: (sessionId: string, guess: string, round?: number) =>
+        request<GuessResult>('POST', '/game/guess', { sessionId, guess, ...(round ? { round } : {}) }),
       history: () => request<GameSession[]>('GET', '/game/history'),
     },
     daily: {

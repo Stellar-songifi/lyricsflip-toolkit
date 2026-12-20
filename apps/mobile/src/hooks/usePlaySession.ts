@@ -1,3 +1,4 @@
+import { ApiError } from '../lib/api';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { useFocusEffect } from 'expo-router';
@@ -97,7 +98,7 @@ export function usePlaySession(sessionId: string | undefined, pollMs = 2000) {
       if (!sessionId) return;
       setError(null);
       try {
-        const result = await api.game.guess(sessionId, text);
+        const result = await api.game.guess(sessionId, text, session?.currentRound);
         setOutcome(result.outcome);
         setStreak(result.streak);
         hapticForOutcome(result.outcome);
@@ -112,9 +113,15 @@ export function usePlaySession(sessionId: string | undefined, pollMs = 2000) {
         await refresh();
       } catch (err) {
         setError((err as Error).message);
+        // A stale round (409) means the card on screen is out of date: reload
+        // the current round so the player answers the right one (issue #294).
+        if (err instanceof ApiError && err.status === 409) {
+          lastRound.current = null;
+          await refresh();
+        }
       }
     },
-    [api, sessionId, refresh],
+    [api, sessionId, refresh, session?.currentRound],
   );
 
   return { session, lyric, outcome, streak, error, guess, refresh, online, answered };
