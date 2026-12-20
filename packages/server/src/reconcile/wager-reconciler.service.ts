@@ -32,6 +32,8 @@ export class WagerReconcilerService implements OnApplicationBootstrap, OnModuleD
   private running: Promise<void> | null = null;
   /** Number of wagers that were due at the start of the last sweep. */
   private backlog = 0;
+  /** Number of wagers selected for reconciliation in the last sweep. */
+  private selected = 0;
   /** Wall-clock duration of the last completed sweep, in milliseconds. */
   private lastSweepDurationMs = 0;
 
@@ -58,6 +60,11 @@ export class WagerReconcilerService implements OnApplicationBootstrap, OnModuleD
   /** Backlog size (due wagers) observed at the start of the last sweep. */
   getBacklogSize(): number {
     return this.backlog;
+  }
+
+  /** Wagers selected for reconciliation in the last sweep. */
+  getSelectedCount(): number {
+    return this.selected;
   }
 
   /** Duration of the last completed sweep, in milliseconds. */
@@ -112,6 +119,8 @@ export class WagerReconcilerService implements OnApplicationBootstrap, OnModuleD
           failed: counts.failed,
           deferred: counts.deferred,
           completed: counts.completed,
+          backlog: this.backlog,
+          selected: this.selected,
         });
       } catch (err) {
         this.logger.warn(`Reconcile metrics observer threw: ${(err as Error).message}`);
@@ -131,9 +140,14 @@ export class WagerReconcilerService implements OnApplicationBootstrap, OnModuleD
       (this.options.reconcile?.timeBudgetSeconds ?? DEFAULTS.reconcileTimeBudgetSeconds) * 1000;
     const deadline = startedAt + budgetMs;
 
-    const due = await this.wagers.findNeedingAttention(new Date(startedAt - minAgeMs));
-    this.backlog = due.length;
-    this.logger.log(`Wager reconcile sweep: ${due.length} due wager(s), concurrency ${concurrency}`);
+    const cutoff = new Date(startedAt - minAgeMs);
+    const due = await this.wagers.findNeedingAttention(cutoff);
+    this.backlog = await this.wagers.countNeedingAttention(cutoff);
+    this.selected = due.length;
+    this.logger.log(
+      `Wager reconcile sweep: ${this.backlog} due wager(s), ${due.length} selected, ` +
+        `concurrency ${concurrency}`,
+    );
 
     const counts: SweepCounts = { attempted: 0, failed: 0, deferred: 0, completed: 0 };
     let next = 0;

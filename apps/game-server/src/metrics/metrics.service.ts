@@ -28,6 +28,8 @@ export class MetricsService {
   private readonly reconcileSweepDuration: Histogram<'outcome'>;
   private readonly reconcileAttemptsExhausted: Counter;
   private readonly reconcileSweepLastSuccess: Gauge;
+  private readonly reconcileBacklog: Gauge;
+  private readonly reconcileSelected: Gauge;
   private readonly reconcileInterval: Gauge;
 
   constructor(
@@ -97,6 +99,16 @@ export class MetricsService {
       help: 'Unix timestamp of the last successful lock-owning reconciliation sweep.',
       registers: [this.registry],
     });
+    this.reconcileBacklog = new Gauge({
+      name: 'lyricsflip_reconcile_backlog',
+      help: 'Wagers due at the cutoff of the last reconciliation sweep.',
+      registers: [this.registry],
+    });
+    this.reconcileSelected = new Gauge({
+      name: 'lyricsflip_reconcile_selected',
+      help: 'Wagers selected for reconciliation in the last sweep.',
+      registers: [this.registry],
+    });
     this.reconcileInterval = new Gauge({
       name: 'lyricsflip_reconcile_interval_seconds',
       help: 'Configured interval between reconciliation sweeps.',
@@ -124,9 +136,16 @@ export class MetricsService {
     this.settlementStages.inc({ stage });
   }
 
-  observeReconcileSweep(outcome: ReconcileSweepOutcome, durationSeconds: number): void {
+  observeReconcileSweep(
+    outcome: ReconcileSweepOutcome,
+    durationSeconds: number,
+    backlog?: number,
+    selected?: number,
+  ): void {
     this.reconcileSweeps.inc({ outcome });
     this.reconcileSweepDuration.observe({ outcome }, durationSeconds);
+    if (backlog !== undefined) this.reconcileBacklog.set(backlog);
+    if (selected !== undefined) this.reconcileSelected.set(selected);
     if (outcome === 'success') this.reconcileSweepLastSuccess.setToCurrentTime();
   }
 

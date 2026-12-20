@@ -3,17 +3,10 @@ import { JwtService } from '@nestjs/jwt';
 import { Sep10Service, WalletLinkService } from '@lyricsflip-toolkit/server';
 import { createHash, randomBytes } from 'crypto';
 import { UsersService } from '../users/users.service';
+import { RefreshSessionStore } from './refresh-session.store';
 
 const ACCESS_TOKEN_TTL = '15m';
 const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-
-interface RefreshTokenRecord {
-  tokenHash: string;
-  userId: string;
-  familyId: string;
-  expiresAt: number;
-  revoked: boolean;
-}
 
 /**
  * Sign-in with a Stellar wallet, via the toolkit's SEP-10 service. The
@@ -25,13 +18,12 @@ interface RefreshTokenRecord {
  */
 @Injectable()
 export class AuthService {
-  private readonly refreshTokens = new Map<string, RefreshTokenRecord>();
-
   constructor(
     private readonly jwtService: JwtService,
     private readonly usersService: UsersService,
     private readonly sep10: Sep10Service,
     private readonly walletLinks: WalletLinkService,
+    private readonly refreshSessions: RefreshSessionStore,
   ) {}
 
   getChallenge(walletAddress: string) {
@@ -44,13 +36,13 @@ export class AuthService {
     await this.walletLinks.link(user.id, address);
     user.walletVerifiedAt = await this.usersService.markWalletVerified(user.id);
     const accessToken = this.signAccessToken(user.id, address, user.tokenVersion ?? 0);
-    const refreshToken = this.issueRefreshToken(user.id, randomBytes(16).toString('hex'));
+    const refreshToken = await this.issueRefreshToken(user.id, randomBytes(16).toString('hex'));
     return { accessToken, refreshToken, user };
   }
 
   async refresh(refreshToken: string) {
     const tokenHash = this.hashToken(refreshToken);
-    const record = this.refreshTokens.get(tokenHash);
+    const record = await this.refreshSessions.get(tokenHash);
     if (!record || record.revoked || record.expiresAt < Date.now()) {
       throw new UnauthorizedException('Invalid refresh token');
     }
