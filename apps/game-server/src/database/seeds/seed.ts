@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { AppDataSource } from '../../config/data-source';
+import { createAppDataSource } from '../../config/data-source';
 import { Lyric, Difficulty } from '../../modules/lyrics/entities/lyric.entity';
 import { upsertLyrics } from './upsert-lyrics';
 
@@ -47,7 +47,7 @@ const sampleLyrics: Partial<Lyric>[] = [
 ];
 
 async function run() {
-  const dataSource = await AppDataSource.initialize();
+  const dataSource = await createAppDataSource().initialize();
   const repo = dataSource.getRepository(Lyric);
 
   const { inserted, updated } = await upsertLyrics(repo, sampleLyrics);

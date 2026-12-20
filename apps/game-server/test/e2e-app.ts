@@ -4,7 +4,7 @@ import { Keypair, Networks, TransactionBuilder } from '@stellar/stellar-sdk';
 import { Client } from 'pg';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
-import { AppDataSource } from '../src/config/data-source';
+import { createAppDataSource } from '../src/config/data-source';
 import { Difficulty, Lyric } from '../src/modules/lyrics/entities/lyric.entity';
 
 export const LYRICS = Array.from({ length: 14 }, (_, i) => ({
@@ -31,10 +31,11 @@ export async function resetDatabase(): Promise<void> {
   await admin.query(`CREATE DATABASE "${name}"`);
   await admin.end();
 
-  await AppDataSource.initialize();
-  await AppDataSource.runMigrations();
-  await AppDataSource.getRepository(Lyric).save(LYRICS);
-  await AppDataSource.destroy();
+  const dataSource = createAppDataSource();
+  await dataSource.initialize();
+  await dataSource.runMigrations();
+  await dataSource.getRepository(Lyric).save(LYRICS);
+  await dataSource.destroy();
 }
 
 export async function bootApp(): Promise<INestApplication> {

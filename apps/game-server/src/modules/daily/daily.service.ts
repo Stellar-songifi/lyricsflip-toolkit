@@ -154,7 +154,7 @@ export class DailyService {
     if (!inserted.raw.length) {
       throw new BadRequestException("You've already answered this one today");
     }
-    await this.users.awardXp(userId, best.points, best.outcome !== GuessOutcome.MISS);
+    await this.users.awardXp(userId, best.points, best.outcome !== GuessOutcome.MISS, 'daily');
     const answered = await this.attempts.count({ where: { userId, challengeDate: date } });
     if (answered >= ids.length) {
       await this.updateDailyStreak(userId, date);

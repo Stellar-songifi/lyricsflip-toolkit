@@ -22,6 +22,7 @@ import { PushModule } from './modules/push/push.module';
 import { FaucetModule } from './modules/faucet/faucet.module';
 import { PVP_ENTITIES } from '@lyricsflip-toolkit/server';
 import { User } from './modules/users/entities/user.entity';
+import { XpEvent } from './modules/users/entities/xp-event.entity';
 import { Lyric } from './modules/lyrics/entities/lyric.entity';
 import { GameSession } from './modules/game/entities/game-session.entity';
 import { Notification } from './modules/notifications/entities/notification.entity';
@@ -70,6 +71,7 @@ import { RequestContextMiddleware, RequestContextModule } from './config/request
           database: db.primary.name,
           entities: [
             User,
+            XpEvent,
             Lyric,
             GameSession,
             Notification,
