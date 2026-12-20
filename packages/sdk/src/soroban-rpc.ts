@@ -48,6 +48,16 @@ export interface SubmitOptions {
    * Costs no extra RPC request.
    */
   eventsFrom?: string;
+  /** Overrides the `pollAttempts` option for this call. */
+  pollAttempts?: number;
+}
+
+/** A submission's polling budget: either a bare attempt count or full options. */
+export type SubmitArgs = number | SubmitOptions;
+
+/** Normalises the legacy numeric `pollAttempts` argument and the options form. */
+function submitOptions(args: SubmitArgs | undefined): SubmitOptions {
+  return typeof args === 'number' ? { pollAttempts: args } : (args ?? {});
 }
 
 /** Why, and with what, a transaction was built without fresh fee stats. */
@@ -301,9 +311,9 @@ export class SorobanRpc {
   async submitSequenced(
     signer: Keypair,
     build: (account: Account) => Promise<Transaction>,
-    pollAttempts = this.pollAttempts,
-    options: SubmitOptions = {},
+    args: SubmitArgs = {},
   ): Promise<Submission> {
+    const options = submitOptions(args);
     const source = signer.publicKey();
     let built: Transaction | undefined;
     type Queued = { done: Submission } | { hash: string };
@@ -352,8 +362,6 @@ export class SorobanRpc {
         return { hash };
       }
     });
-    if ('done' in queued) return queued.done;
-    return this.waitFor(queued.hash, pollAttempts);
     const submission = 'done' in queued ? queued.done : await this.waitFor(queued.hash, options);
     return this.withFeeFallback(submission, built);
   }
@@ -393,14 +401,10 @@ export class SorobanRpc {
   async signAndSubmit(
     transaction: Transaction,
     signers: Keypair[],
-    pollAttempts?: number,
+    args: SubmitArgs = {},
   ): Promise<Submission> {
     for (const signer of signers) transaction.sign(signer);
-    return this.submit(transaction, pollAttempts);
-    options: SubmitOptions = {},
-  ): Promise<Submission> {
-    for (const signer of signers) transaction.sign(signer);
-    return this.submit(transaction, options);
+    return this.submit(transaction, args);
   }
 
   /**
@@ -408,14 +412,13 @@ export class SorobanRpc {
    * `sendTransaction` only queues; a queued transaction can still fail, so
    * this polls before reporting anything as confirmed.
    *
-   * @param pollAttempts - Overrides the `pollAttempts` option for this call.
+   * @param args - A `pollAttempts` override, or options carrying it plus `eventsFrom`.
    */
   async submit(
     transaction: Transaction | FeeBumpTransaction,
-    pollAttempts = this.pollAttempts,
-    options: SubmitOptions = {},
+    args: SubmitArgs = {},
   ): Promise<Submission> {
-    return this.withFeeFallback(await this.sendAndWait(transaction, options), transaction);
+    return this.withFeeFallback(await this.sendAndWait(transaction, submitOptions(args)), transaction);
   }
 
   private async sendAndWait(
@@ -453,34 +456,26 @@ export class SorobanRpc {
       };
     }
     // PENDING, DUPLICATE (this exact transaction is already in flight), or unknown.
-    return this.waitFor(hash, pollAttempts);
+    return this.waitFor(hash, options);
   }
 
   /**
    * Polls a submitted transaction; `pending` if it isn't visible yet.
    *
-   * @param pollAttempts - Overrides the `pollAttempts` option for this call.
+   * @param args - A `pollAttempts` override, or options carrying it plus `eventsFrom`.
    */
-  async waitFor(hash: string, pollAttempts = this.pollAttempts): Promise<Submission> {
+  async waitFor(hash: string, args: SubmitArgs = {}): Promise<Submission> {
+    const options = submitOptions(args);
+    const attempts = options.pollAttempts ?? this.pollAttempts;
     try {
+      // Poll each endpoint in turn: a node that times out mid-poll must not
+      // stop the next one from confirming the same hash.
       const result = await this.withFailover((server) =>
         server.pollTransaction(hash, {
-          attempts: pollAttempts,
+          attempts,
           sleepStrategy: rpc.LinearSleepStrategy,
         }),
       );
-      return toSubmission(hash, result);
-    // PENDING, or DUPLICATE (this exact transaction is already in flight).
-    return this.waitFor(hash, options);
-  }
-
-  /** Polls a submitted transaction; `pending` if it isn't visible yet. */
-  async waitFor(hash: string, options: SubmitOptions = {}): Promise<Submission> {
-    try {
-      const result = await this.server.pollTransaction(hash, {
-        attempts: this.pollAttempts,
-        sleepStrategy: rpc.LinearSleepStrategy,
-      });
       return this.withEvents(toSubmission(hash, result), result, options);
     } catch (err) {
       return { status: 'pending', hash, error: `Could not confirm: ${message(err)}` };
@@ -490,8 +485,10 @@ export class SorobanRpc {
   /** Looks a transaction up once, for reconciliation. */
   async lookup(hash: string, options: SubmitOptions = {}): Promise<Submission> {
     try {
-      return toSubmission(hash, await this.withFailover((server) => server.getTransaction(hash)));
-      const result = await this.server.getTransaction(hash);
+      // Capture the selected endpoint's response once, then reuse the polling
+      // decoder so event-enabled lookups return the requested events instead
+      // of exiting early after failover.
+      const result = await this.withFailover((server) => server.getTransaction(hash));
       return this.withEvents(toSubmission(hash, result), result, options);
     } catch (err) {
       return { status: 'pending', hash, error: `Lookup failed: ${message(err)}` };
