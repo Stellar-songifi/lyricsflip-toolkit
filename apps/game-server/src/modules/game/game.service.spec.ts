@@ -1,5 +1,5 @@
 import { ForbiddenException } from '@nestjs/common';
-import { GameService } from './game.service';
+import { encodeHistoryCursor, GameService } from './game.service';
 import { GameMode, GameSessionStatus } from './entities/game-session.entity';
 import { Difficulty } from '../lyrics/entities/lyric.entity';
 
@@ -719,6 +719,50 @@ describe('GameService match history (issue #96)', () => {
       ['cancelled', 0],
     ]);
     expect(repo.find).toHaveBeenCalledWith(expect.objectContaining({ skip: 10, take: 5 }));
+  });
+});
+
+describe('GameService match history cursor (issue #320)', () => {
+  it('resumes strictly after the cursor row, including tied timestamps', async () => {
+    const { service, repo } = setup(10);
+    repo.find.mockResolvedValueOnce([] as never);
+
+    const cursor = encodeHistoryCursor({ createdAt: '2026-01-02T03:04:05.000Z', id: 'b' });
+    await service.historyForUser('me', { cursor, limit: 5 });
+
+    const options = repo.find.mock.calls[0][0] as { where: unknown; skip?: number; take: number };
+    expect(options.skip).toBeUndefined();
+    expect(options.take).toBe(5);
+    expect(options.where).toEqual([
+      expect.objectContaining({ createdAt: expect.anything() }),
+      expect.objectContaining({ createdAt: new Date('2026-01-02T03:04:05.000Z'), id: expect.anything() }),
+    ]);
+  });
+
+  it('rejects a malformed cursor', async () => {
+    const { service } = setup(10);
+    await expect(service.historyForUser('me', { cursor: 'not-a-cursor' })).rejects.toThrow(
+      'Invalid history cursor',
+    );
+  });
+
+  it('returns a nextCursor only when another page exists', async () => {
+    const { service, repo } = setup(10);
+    const row = (id: string, createdAt: string) => ({
+      id,
+      status: GameSessionStatus.FINISHED,
+      playerIds: ['me'],
+      scores: { me: 1 },
+      createdAt: new Date(createdAt),
+    });
+    repo.find.mockResolvedValueOnce([row('c', '2026-01-03T00:00:00.000Z'), row('b', '2026-01-02T00:00:00.000Z')] as never);
+
+    const page = await service.historyPageForUser('me', { limit: 1 });
+
+    expect(page.items.map((i) => i.id)).toEqual(['c']);
+    expect(page.nextCursor).toBe(
+      encodeHistoryCursor({ createdAt: '2026-01-03T00:00:00.000Z', id: 'c' }),
+    );
   });
 });
 

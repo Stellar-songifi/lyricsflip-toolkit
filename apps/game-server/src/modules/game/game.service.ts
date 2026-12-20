@@ -11,7 +11,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { primaryRepository } from '@lyricsflip-toolkit/server';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { ArrayContains, EntityManager, In, Raw, Repository } from 'typeorm';
+import { ArrayContains, EntityManager, In, LessThan, Raw, Repository } from 'typeorm';
 import { GameSession, GameSessionStatus, GameMode } from './entities/game-session.entity';
 import { describeFilters, LyricsService } from '../lyrics/lyrics.service';
 import { Lyric } from '../lyrics/entities/lyric.entity';
@@ -120,6 +120,39 @@ export type MatchHistoryEntry = GameSession & { result: MatchResult; score: numb
 
 export const HISTORY_DEFAULT_LIMIT = 50;
 export const HISTORY_MAX_LIMIT = 100;
+
+/**
+ * Opaque keyset cursor for match history: the `(createdAt, id)` of the last
+ * row a page returned. Encoded as base64url JSON so clients treat it as a
+ * token. `createdAt` is an ISO-8601 string (millisecond precision).
+ */
+export interface HistoryCursor {
+  createdAt: string;
+  id: string;
+}
+
+export function encodeHistoryCursor(cursor: HistoryCursor): string {
+  return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url');
+}
+
+/** Returns `null` when the token is not a cursor this server issued. */
+export function decodeHistoryCursor(token: string): HistoryCursor | null {
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(token, 'base64url').toString('utf8'));
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      typeof (parsed as HistoryCursor).createdAt === 'string' &&
+      typeof (parsed as HistoryCursor).id === 'string' &&
+      !Number.isNaN(Date.parse((parsed as HistoryCursor).createdAt))
+    ) {
+      return { createdAt: (parsed as HistoryCursor).createdAt, id: (parsed as HistoryCursor).id };
+    }
+  } catch {
+    // fall through: malformed token
+  }
+  return null;
+}
 
 /** Options for {@link GameService.createSession}. */
 export interface CreateSessionOptions {
@@ -492,20 +525,50 @@ export class GameService {
    * One page of the finished/cancelled sessions the player took part in,
    * newest first. `ArrayContains` (`@>`) is what lets Postgres use the GIN
    * index on `playerIds`; `= ANY(...)` would not.
+   *
+   * Pass `cursor` (from a previous page's `nextCursor`) for a keyset read that
+   * stays stable while new sessions finish: rows are ordered by
+   * `(createdAt DESC, id DESC)` and the cursor resumes strictly after the last
+   * row returned, so a newer finish can't shift or duplicate rows. `page` is
+   * the legacy offset path and is ignored when `cursor` is given.
    */
   async historyForUser(
     userId: string,
-    { page = 1, limit = HISTORY_DEFAULT_LIMIT }: { page?: number; limit?: number } = {},
+    {
+      page = 1,
+      limit = HISTORY_DEFAULT_LIMIT,
+      cursor,
+    }: { page?: number; limit?: number; cursor?: string } = {},
   ): Promise<MatchHistoryEntry[]> {
     const take = Math.min(limit, HISTORY_MAX_LIMIT);
+    const baseWhere = {
+      playerIds: ArrayContains([userId]),
+      status: In([GameSessionStatus.FINISHED, GameSessionStatus.CANCELLED]),
+    };
+
+    let where: Record<string, unknown> = baseWhere;
+    let skip: number | undefined = (page - 1) * take;
+
+    if (cursor !== undefined) {
+      const decoded = decodeHistoryCursor(cursor);
+      if (!decoded) {
+        throw new BadRequestException('Invalid history cursor');
+      }
+      const at = new Date(decoded.createdAt);
+      // Keyset predicate: strictly older than the cursor row, or the same
+      // timestamp with a smaller id (the tie-breaker in the ORDER BY).
+      where = [
+        { ...baseWhere, createdAt: LessThan(at) },
+        { ...baseWhere, createdAt: at, id: LessThan(decoded.id) },
+      ];
+      skip = undefined;
+    }
+
     const sessions = await this.sessionsRepository.find({
-      where: {
-        playerIds: ArrayContains([userId]),
-        status: In([GameSessionStatus.FINISHED, GameSessionStatus.CANCELLED]),
-      },
+      where: where as never,
       // `id` breaks ties so a row can't appear on two pages.
       order: { createdAt: 'DESC', id: 'DESC' },
-      skip: (page - 1) * take,
+      skip,
       take,
     });
 
@@ -514,6 +577,26 @@ export class GameService {
       result: matchResultFor(session, userId),
       score: session.scores[userId] ?? 0,
     }));
+  }
+
+  /**
+   * Cursor page of {@link historyForUser}: the entries plus the token for the
+   * next page, or `null` when this was the last one.
+   */
+  async historyPageForUser(
+    userId: string,
+    { limit = HISTORY_DEFAULT_LIMIT, cursor }: { limit?: number; cursor?: string } = {},
+  ): Promise<{ items: MatchHistoryEntry[]; nextCursor: string | null }> {
+    const take = Math.min(limit, HISTORY_MAX_LIMIT);
+    // Ask for one extra row to learn whether another page exists.
+    const rows = await this.historyForUser(userId, { limit: take + 1, cursor });
+    const items = rows.slice(0, take);
+    const last = items[items.length - 1];
+    const nextCursor =
+      rows.length > take && last
+        ? encodeHistoryCursor({ createdAt: new Date(last.createdAt).toISOString(), id: last.id })
+        : null;
+    return { items, nextCursor };
   }
 
   /** The session, only if the user is one of its players. */
@@ -745,7 +828,7 @@ export class GameService {
       locked;
 
     // Post-commit phase: credit XP and emit events only after the save landed.
-    await this.usersService.awardXp(userId, xpAward, outcome !== GuessOutcome.MISS);
+    await this.usersService.awardXp(userId, xpAward, outcome);
 
     if (justFinished) {
       // Reload after commit so settlement uses the canonical finished scores.

@@ -191,6 +191,29 @@ export class ChallengesService {
     });
   }
 
+  /**
+   * The host's live outgoing invitations: still-pending challenges that have
+   * not expired, plus accepted ones that already point at a match so the host
+   * can resume it. Expired and cancelled challenges are left out.
+   */
+  async listOutgoing(hostUserId: string): Promise<ChallengeSummary[]> {
+    const challenges = await this.challengesRepository.find({
+      where: {
+        hostUserId,
+        status: In([ChallengeStatus.PENDING, ChallengeStatus.ACCEPTED]),
+      },
+      order: { createdAt: 'DESC' },
+    });
+    const live: ChallengeSummary[] = [];
+    for (const challenge of challenges) {
+      const current = await this.expireIfDue(challenge);
+      if (current.status === ChallengeStatus.EXPIRED) continue;
+      if (current.status === ChallengeStatus.ACCEPTED && !current.gameSessionId) continue;
+      live.push(this.toSummary(current));
+    }
+    return live;
+  }
+
   async getByCode(code: string): Promise<ChallengeSummary> {
     const challenge = await this.loadByCode(code);
     return this.toSummary(await this.expireIfDue(challenge));

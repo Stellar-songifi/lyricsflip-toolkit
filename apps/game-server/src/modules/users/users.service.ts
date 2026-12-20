@@ -1,15 +1,21 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, In, Repository } from 'typeorm';
+import { EntityManager, In, MoreThan, Repository } from 'typeorm';
 import { LEVEL_THRESHOLDS, PlayerLevel, User } from './entities/user.entity';
 import { XpEvent } from './entities/xp-event.entity';
 import { isUniqueViolation } from '../../common/db-errors';
+import { GuessOutcome } from '../game/scoring';
 
 export const LEADERBOARD_DEFAULT_LIMIT = 20;
 export const LEADERBOARD_MAX_LIMIT = 100;
 
 @Injectable()
 export class UsersService {
+  async getPersonalRank(userId: string): Promise<{ rank: number; user: User }> {
+    const user = await this.findById(userId);
+    const higher = await this.usersRepository.count({ where: { xp: MoreThan(user.xp) } });
+    return { rank: higher + 1, user };
+  }
   constructor(
     @InjectRepository(User)
     private readonly usersRepository: Repository<User>,
@@ -81,12 +87,20 @@ export class UsersService {
     ];
   }
 
+  /**
+   * Top players by XP.
+   *
+   * Tie policy: players with equal XP share a rank (standard competition
+   * ranking, 1, 2, 2, 4). Ranks are computed from the number of players with
+   * strictly more XP, so the same XP always yields the same rank. Within a tie
+   * the list is ordered by username ascending, then id, so paging is stable.
+   */
   async getLeaderboard(limit = LEADERBOARD_DEFAULT_LIMIT): Promise<User[]> {
     const safeLimit = Number.isFinite(limit)
       ? Math.min(Math.max(Math.trunc(limit), 1), LEADERBOARD_MAX_LIMIT)
       : LEADERBOARD_DEFAULT_LIMIT;
     return this.usersRepository.find({
-      order: { xp: 'DESC' },
+      order: { xp: 'DESC', username: 'ASC', id: 'ASC' },
       take: safeLimit,
     });
   }
@@ -143,18 +157,21 @@ export class UsersService {
     });
   }
 
-  /** Awards XP/score for a guess and recomputes the player's level. */
   /**
    * Awards XP/score for a guess and recomputes the player's level.
    *
    * The counters are incremented in the database, never read-then-saved, so
    * overlapping calls all land (issue #98). The UPDATE locks the row until
    * commit, so the level is derived from a total no other call can change.
+   *
+   * `outcome` separates exact from partial guesses (issue #319): a correct
+   * guess bumps `correctGuesses`, a partial one bumps `partialGuesses`, and a
+   * miss bumps neither. Point values are unaffected.
    */
   async awardXp(
     userId: string,
     xpGained: number,
-    wasCorrect: boolean,
+    outcome: GuessOutcome,
     sourceOrManager: string | EntityManager = 'guess',
     eventSource = 'guess',
   ): Promise<User> {
@@ -168,9 +185,14 @@ export class UsersService {
           xp: () => '"xp" + :xpGained',
           score: () => '"score" + :xpGained',
           correctGuesses: () => '"correctGuesses" + :correct',
+          partialGuesses: () => '"partialGuesses" + :partial',
         })
         .where('id = :userId', { userId })
-        .setParameters({ xpGained, correct: wasCorrect ? 1 : 0 })
+        .setParameters({
+          xpGained,
+          correct: outcome === GuessOutcome.CORRECT ? 1 : 0,
+          partial: outcome === GuessOutcome.PARTIAL ? 1 : 0,
+        })
         .execute();
 
       // The ledger row shares this transaction with the lifetime total, so a

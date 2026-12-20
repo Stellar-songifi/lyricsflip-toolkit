@@ -188,3 +188,14 @@ export class OpenRoomsPageResponseDto {
   nextCursor: string | null;
 }
 
+export class MatchHistoryPageDto {
+  @ApiProperty({ type: [MatchHistoryEntryDto] })
+  items: MatchHistoryEntryDto[];
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: 'Pass as `cursor` for the next page; `null` on the last page.',
+  })
+  nextCursor: string | null;
+}

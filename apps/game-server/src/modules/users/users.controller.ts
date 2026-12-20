@@ -48,6 +48,27 @@ export class UsersController {
     return this.usersService.getLeaderboard(query.limit);
   }
 
+  /**
+   * The signed-in player's own placement, for showing a separate row when they
+   * fall outside the visible top list. Ties share a rank (see
+   * `UsersService.getPersonalRank`).
+   */
+  @Get('leaderboard/me')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  async myLeaderboardRank(@CurrentUserId() userId: string) {
+    const { rank, user } = await this.usersService.getPersonalRank(userId);
+    return {
+      rank,
+      id: user.id,
+      username: user.username,
+      level: user.level,
+      xp: user.xp,
+      correctGuesses: user.correctGuesses,
+      gamesPlayed: user.gamesPlayed,
+    };
+  }
+
   /** The signed-in player, with the XP needed for their next level. */
   @Get('me')
   @ApiBearerAuth()

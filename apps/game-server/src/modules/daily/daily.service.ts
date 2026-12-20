@@ -13,7 +13,7 @@ import { DailyAttempt } from './entities/daily-attempt.entity';
 import { Lyric } from '../lyrics/entities/lyric.entity';
 import { LyricsService } from '../lyrics/lyrics.service';
 import { UsersService } from '../users/users.service';
-import { GuessOutcome, scoreLyricGuess } from '../game/scoring';
+import { scoreLyricGuess } from '../game/scoring';
 import { pickDeterministic, utcDay } from './daily-seed';
 
 export const DAILY_LYRIC_COUNT = 5;
@@ -171,7 +171,7 @@ export class DailyService {
       if (!inserted.raw.length) {
         throw new BadRequestException("You've already answered this one today");
       }
-      await this.users.awardXp(userId, best.points, best.outcome !== GuessOutcome.MISS, manager, 'daily');
+      await this.users.awardXp(userId, best.points, best.outcome, manager, 'daily');
     });
 
     const answered = await this.attempts.count({ where: { userId, challengeDate: date } });
