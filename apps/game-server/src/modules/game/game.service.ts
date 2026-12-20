@@ -25,6 +25,7 @@ import {
 } from './entities/game-session.entity';
 import { UsersService } from '../users/users.service';
 import { GuessOutcome, scoreLyricGuess, SPEED_BONUS_ENABLED } from './scoring';
+import type { ScoreBreakdown } from './scoring';
 import type { AppConfig } from '../../config/configuration';
 import { RequestContext } from '../../config/request-context';
 
@@ -764,6 +765,7 @@ export class GameService {
       // A late guess counts as a miss and scores 0.
       let outcome = GuessOutcome.MISS;
       let points = 0;
+      let breakdown: ScoreBreakdown = { base: 0, streak: 0, difficulty: 0, speed: 0 };
       if (!isExpired) {
         const timing =
           SPEED_BONUS_ENABLED[session.mode] && session.currentLyricShownAt
@@ -772,10 +774,7 @@ export class GameService {
                 windowMs: session.roundSeconds * 1000,
               }
             : undefined;
-        // A guess can name either the title or the artist; `scoreLyricGuess`
-        // scores both, honours aliases and featured-artist credits, and only
-        // adds the speed bonus where the mode enables it.
-        ({ outcome, points } = scoreLyricGuess(guessText, lyric, streak, timing));
+        ({ outcome, points, breakdown } = scoreLyricGuess(guessText, lyric, streak, timing));
       }
 
       if (outcome === GuessOutcome.CORRECT) {

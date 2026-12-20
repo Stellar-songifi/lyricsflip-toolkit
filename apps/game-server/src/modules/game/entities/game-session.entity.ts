@@ -34,6 +34,13 @@ export enum GameSessionStatus {
 export interface RoundAnswer {
   outcome: string;
   points: number;
+  /** Per-answer score components; absent on answers stored before issue #321. */
+  breakdown?: {
+    base: number;
+    streak: number;
+    difficulty: number;
+    speed: number;
+  };
 }
 
 /**
