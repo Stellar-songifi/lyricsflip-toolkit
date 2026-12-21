@@ -161,6 +161,22 @@ export interface OnChainConfig {
 }
 
 /**
+ * A snapshot of whether the escrow contract can open a new match for a given
+ * token. Returned by {@link PvpEscrowClient.getReadiness}.
+ *
+ * Narrow on `status`:
+ * - `'ready'`       — live and the token is accepted.
+ * - `'maintenance'` — paused; operations are suspended contract-wide.
+ * - `'unsupported'` — running but the token is not on the allowlist.
+ * - `'unknown'`     — a read call failed; `error` carries the thrown value.
+ */
+export type EscrowReadiness =
+  | { status: 'ready'; config: OnChainConfig }
+  | { status: 'maintenance'; config: OnChainConfig }
+  | { status: 'unsupported'; config: OnChainConfig; token: string }
+  | { status: 'unknown'; error: unknown };
+
+/**
  * The contract's `Resolved` event. `payout` went to the winner and `fee` to
  * `feeRecipient`; `payout + fee` is exactly the pot (`2 × stakeAmount`).
  */
@@ -543,6 +559,34 @@ export class PvpEscrowClient {
       feeBps: Number(raw.fee_bps ?? 0),
       feeRecipient: feeRecipient === null || feeRecipient === undefined ? null : String(feeRecipient),
     };
+  }
+
+  /**
+   * Reads `is_paused` and `get_config` in parallel and returns a typed
+   * readiness snapshot. A client preparing a new match uses this to tell
+   * maintenance from a misconfigured token before showing the UI.
+   *
+   * - `'ready'`       — contract is live and `token` is on the allowlist.
+   * - `'maintenance'` — `is_paused` returned `true`; operations are suspended.
+   * - `'unsupported'` — running but `token` is absent from `get_config().tokens`.
+   * - `'unknown'`     — either read failed; check `error` for diagnostics.
+   *
+   * Never submits a transaction.
+   */
+  async getReadiness(token: string): Promise<EscrowReadiness> {
+    let paused: boolean;
+    let config: OnChainConfig;
+    try {
+      [paused, config] = await Promise.all([
+        this.rpc.read(this.contractId, 'is_paused', []).then((v) => Boolean(v)),
+        this.getConfig(),
+      ]);
+    } catch (error) {
+      return { status: 'unknown', error };
+    }
+    if (paused) return { status: 'maintenance', config };
+    if (!config.tokens.includes(token)) return { status: 'unsupported', config, token };
+    return { status: 'ready', config };
   }
 
   /**
