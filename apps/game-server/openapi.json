@@ -404,6 +404,14 @@
             "format": "date-time",
             "type": "string"
           },
+          "decade": {
+            "nullable": true,
+            "type": "number"
+          },
+          "genre": {
+            "nullable": true,
+            "type": "string"
+          },
           "hostUserId": {
             "format": "uuid",
             "type": "string"
@@ -428,6 +436,8 @@
           "id",
           "hostUserId",
           "hostUsername",
+          "genre",
+          "decade",
           "playerCount",
           "maxPlayers",
           "createdAt"

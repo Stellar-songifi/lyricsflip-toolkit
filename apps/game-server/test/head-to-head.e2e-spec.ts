@@ -50,6 +50,19 @@ describe('staked head-to-head match (e2e, mock settlement)', () => {
     return LYRICS.find((l) => l.snippet === lyric.body.snippet)!.title;
   }
 
+  async function playToWin(sessionId: string, winner: Player, opponent: Player) {
+    for (let round = 0; round < 10; round++) {
+      const title = await titleOfCurrentLyric(winner, sessionId);
+      for (const player of [winner, opponent]) {
+        await request(server)
+          .post('/game/guess')
+          .set(...auth(player))
+          .send({ sessionId, guess: player === winner ? title : 'wrong answer' })
+          .expect(201);
+      }
+    }
+  }
+
   it('settles on the server, from server-side scores, when the match ends', async () => {
     const alice = await signIn(app);
     const bob = await signIn(app);
@@ -76,16 +89,7 @@ describe('staked head-to-head match (e2e, mock settlement)', () => {
       return s.body.status === 'active';
     });
 
-    // Ten rounds: Alice names each song, Bob misses.
-    for (let round = 0; round < 10; round++) {
-      const player = round % 2 === 0 ? alice : bob;
-      const guess = player === alice ? await titleOfCurrentLyric(alice, gameSessionId) : 'wrong answer';
-      await request(server)
-        .post('/game/guess')
-        .set(...auth(player))
-        .send({ sessionId: gameSessionId, guess })
-        .expect(201);
-    }
+    await playToWin(gameSessionId, alice, bob);
 
     session = await request(server).get(`/game/sessions/${gameSessionId}`).set(...auth(alice)).expect(200);
     expect(session.body.status).toBe('finished');
@@ -153,22 +157,15 @@ describe('staked head-to-head match (e2e, mock settlement)', () => {
       const s = await request(server).get(`/game/sessions/${gameSessionId}`).set(...auth(alice));
       return s.body.status === 'active';
     });
-    for (let round = 0; round < 10; round++) {
-      const guess = await titleOfCurrentLyric(bob, gameSessionId);
-      await request(server)
-        .post('/game/guess')
-        .set(...auth(bob))
-        .send({ sessionId: gameSessionId, guess })
-        .expect(201);
-    }
+    await playToWin(gameSessionId, bob, alice);
 
     const notes = await eventually(async () => {
-      const res = await request(server).get('/notifications').set(...auth(bob));
-      return res.body.some((n: { type: string }) => n.type === 'wager.won') ? res.body : null;
+      const res = await request(server).get('/notifications').set(...auth(bob)).expect(200);
+      return res.body.items.some((n: { type: string }) => n.type === 'wager.won') ? res.body.items : null;
     });
     expect(notes.find((n: { type: string }) => n.type === 'wager.won').message).toMatch(/10\.0/);
     const aliceNotes = await request(server).get('/notifications').set(...auth(alice)).expect(200);
-    expect(aliceNotes.body.map((n: { type: string }) => n.type)).toContain('wager.lost');
+    expect(aliceNotes.body.items.map((n: { type: string }) => n.type)).toContain('wager.lost');
   });
 
   it('refunds both players on a draw and ignores a replayed finish event (issue #350)', async () => {
@@ -182,10 +179,10 @@ describe('staked head-to-head match (e2e, mock settlement)', () => {
       return s.body.status === 'active';
     });
 
-    // Ten rounds, both players answer correctly: the scores end level.
+    // Both players miss so the draw is independent of speed bonuses.
     for (let round = 0; round < 10; round++) {
       for (const player of [alice, bob]) {
-        const guess = await titleOfCurrentLyric(player, gameSessionId);
+        const guess = 'wrong answer';
         await request(server)
           .post('/game/guess')
           .set(...auth(player))
@@ -211,8 +208,8 @@ describe('staked head-to-head match (e2e, mock settlement)', () => {
     // Both players are told their stake came back.
     for (const player of [alice, bob]) {
       const notes = await eventually(async () => {
-        const res = await request(server).get('/notifications').set(...auth(player));
-        return res.body.some((n: { type: string }) => n.type === 'wager.refunded') ? res.body : null;
+        const res = await request(server).get('/notifications').set(...auth(player)).expect(200);
+        return res.body.items.some((n: { type: string }) => n.type === 'wager.refunded') ? res.body.items : null;
       });
       expect(notes.map((n: { type: string }) => n.type)).toContain('wager.refunded');
     }
@@ -223,7 +220,7 @@ describe('staked head-to-head match (e2e, mock settlement)', () => {
       sessionId: gameSessionId,
       mode: 'head_to_head',
       playerIds: [alice.id, bob.id],
-      scores: { [alice.id]: 10, [bob.id]: 10 },
+      scores: { [alice.id]: 0, [bob.id]: 0 },
     });
     await new Promise((resolve) => setTimeout(resolve, 200));
 
@@ -263,7 +260,7 @@ describe('staked head-to-head match (e2e, mock settlement)', () => {
     // Socket: Mallory gets WsException from getSession
     const gateway = app.get(GameGateway);
     const mockSocket = {
-      data: { userId: mallory.id },
+      data: { userId: mallory.id, exp: Math.floor(Date.now() / 1000) + 60 },
       emit: jest.fn(),
       join: jest.fn(),
     } as any;
@@ -288,15 +285,7 @@ describe('staked head-to-head match (e2e, mock settlement)', () => {
         return s.body.status === 'active';
       });
 
-      for (let round = 0; round < 10; round++) {
-        const player = round % 2 === 0 ? alice : bob;
-        const guess = player === alice ? await titleOfCurrentLyric(alice, gameSessionId) : 'wrong answer';
-        await request(server)
-          .post('/game/guess')
-          .set(...auth(player))
-          .send({ sessionId: gameSessionId, guess })
-          .expect(201);
-      }
+      await playToWin(gameSessionId, alice, bob);
 
       const session = await request(server)
         .get(`/game/sessions/${gameSessionId}`)

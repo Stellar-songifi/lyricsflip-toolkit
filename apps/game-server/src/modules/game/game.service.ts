@@ -107,6 +107,8 @@ export interface OpenRoom {
   id: string;
   hostUserId: string;
   hostUsername: string;
+  genre: string | null;
+  decade: number | null;
   playerCount: number;
   maxPlayers: number;
   createdAt: Date;
@@ -415,10 +417,12 @@ export class GameService {
     const take = Math.min(Math.max(limit, 1), OPEN_ROOMS_MAX_LIMIT);
     const query = this.sessionsRepository
       .createQueryBuilder('session')
-      .leftJoin('users', 'host', 'host.id = session.playerIds[1]')
+      .leftJoin('users', 'host', 'host.id = session."playerIds"[1]')
       .select('session.id', 'id')
-      .addSelect('session.playerIds[1]', 'hostUserId')
+      .addSelect('session."playerIds"[1]', 'hostUserId')
       .addSelect('host.username', 'hostUsername')
+      .addSelect('session.genre', 'genre')
+      .addSelect('session.decade', 'decade')
       .addSelect('cardinality(session.playerIds)::int', 'playerCount')
       .addSelect('COALESCE(session.maxPlayers, :seats)::int', 'maxPlayers')
       .addSelect('session.createdAt', 'createdAt')
@@ -450,6 +454,8 @@ export class GameService {
         id: string;
         hostUserId: string;
         hostUsername: string | null;
+        genre: string | null;
+        decade: number | null;
         playerCount: number;
         maxPlayers: number;
         createdAt: Date;
@@ -461,6 +467,8 @@ export class GameService {
       id: row.id,
       hostUserId: row.hostUserId,
       hostUsername: row.hostUsername ?? '',
+      genre: row.genre,
+      decade: row.decade,
       playerCount: Number(row.playerCount),
       maxPlayers: Number(row.maxPlayers),
       createdAt: row.createdAt,

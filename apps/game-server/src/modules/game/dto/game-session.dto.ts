@@ -86,6 +86,12 @@ export class OpenRoomResponseDto {
   @ApiProperty()
   hostUsername: string;
 
+  @ApiProperty({ type: String, nullable: true })
+  genre: string | null;
+
+  @ApiProperty({ type: Number, nullable: true })
+  decade: number | null;
+
   @ApiProperty({ example: 2 })
   playerCount: number;
 

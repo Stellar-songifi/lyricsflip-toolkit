@@ -1133,6 +1133,8 @@ export interface components {
         OpenRoomResponseDto: {
             /** Format: date-time */
             createdAt: string;
+            decade: number | null;
+            genre: string | null;
             /** Format: uuid */
             hostUserId: string;
             hostUsername: string;

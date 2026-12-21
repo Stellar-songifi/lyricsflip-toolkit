@@ -40,7 +40,7 @@ describe('features the mobile app relies on (e2e)', () => {
       const res = await request(server)
         .post('/daily/guess')
         .set(...auth(player))
-        .send({ lyricId: first.id, guess: title })
+        .send({ date: today.body.date, lyricId: first.id, guess: title })
         .expect(201);
       expect(res.body.outcome).toBe('correct');
       expect(res.body.points).toBeGreaterThan(0);
@@ -48,7 +48,7 @@ describe('features the mobile app relies on (e2e)', () => {
       await request(server)
         .post('/daily/guess')
         .set(...auth(player))
-        .send({ lyricId: first.id, guess: title })
+        .send({ date: today.body.date, lyricId: first.id, guess: title })
         .expect(400);
 
       const me = await request(server).get('/users/me').set(...auth(player)).expect(200);
@@ -59,10 +59,11 @@ describe('features the mobile app relies on (e2e)', () => {
 
     it("rejects lyrics that aren't in today's set", async () => {
       const player = await signIn(app);
+      const today = await request(server).get('/daily').set(...auth(player)).expect(200);
       await request(server)
         .post('/daily/guess')
         .set(...auth(player))
-        .send({ lyricId: '00000000-0000-4000-8000-000000000000', guess: 'x' })
+        .send({ date: today.body.date, lyricId: '00000000-0000-4000-8000-000000000000', guess: 'x' })
         .expect(400);
     });
   });
@@ -97,10 +98,10 @@ describe('features the mobile app relies on (e2e)', () => {
         .send({ opponentUsername: me.body.username })
         .expect(201);
 
-      const push = pushes.sent.find((m) => m.to === token);
+      const push = await eventually(async () => pushes.sent.find((m) => m.to === token));
       expect(push?.data).toMatchObject({
         type: 'challenge.invite',
-        url: `lyricsflip://challenge/${created.body.code}`,
+        url: `https://lyricsflip.stellarsongifi.com/challenge/${created.body.code}`,
       });
 
       await request(server).post(`/challenges/${created.body.code}/accept`).set(...auth(stranger)).expect(400);
@@ -117,16 +118,18 @@ describe('features the mobile app relies on (e2e)', () => {
       const { body } = await request(server).post(`/challenges/${created.body.code}/accept`).set(...auth(guest)).expect(201);
 
       for (let round = 0; round < 10; round++) {
-        await request(server)
-          .post('/game/guess')
-          .set(...auth(host))
-          .send({ sessionId: body.gameSessionId, guess: 'nope' })
-          .expect(201);
+        for (const player of [host, guest]) {
+          await request(server)
+            .post('/game/guess')
+            .set(...auth(player))
+            .send({ sessionId: body.gameSessionId, guess: 'nope' })
+            .expect(201);
+        }
       }
 
       await eventually(async () => tokens.every((t) => pushes.sent.some((m) => m.to === t && m.data?.type === 'match.finished')));
       const hostPush = pushes.sent.find((m) => m.to === tokens[0] && m.data?.type === 'match.finished');
-      expect(hostPush?.data?.url).toBe(`lyricsflip://results/${body.gameSessionId}`);
+      expect(hostPush?.data?.url).toBe(`https://lyricsflip.stellarsongifi.com/results/${body.gameSessionId}`);
       expect(hostPush?.body).toMatch(/draw/);
     });
 
@@ -187,19 +190,19 @@ describe('features the mobile app relies on (e2e)', () => {
       const created = await request(server)
         .post('/game/sessions')
         .set(...auth(host))
-        .send({ genre: 'pop', decade: 1990, maxPlayers: 2 })
+        .send({ mode: 'room', genre: 'pop', decade: 2010, maxPlayers: 2 })
         .expect(201);
 
       const sessionId = created.body.id ?? created.body.sessionId;
       expect(created.body.genre).toBe('pop');
-      expect(created.body.decade).toBe(1990);
+      expect(created.body.decade).toBe(2010);
       expect(created.body.maxPlayers).toBe(2);
 
       const rooms = await request(server).get('/game/rooms').set(...auth(host)).expect(200);
-      const room = rooms.body.find((r: { id?: string; sessionId?: string }) => (r.id ?? r.sessionId) === sessionId);
+      const room = rooms.body.rooms.find((r: { id?: string; sessionId?: string }) => (r.id ?? r.sessionId) === sessionId);
       expect(room).toBeDefined();
       expect(room.genre).toBe('pop');
-      expect(room.decade).toBe(1990);
+      expect(room.decade).toBe(2010);
       expect(room.maxPlayers).toBe(2);
 
       await request(server).post(`/game/sessions/${sessionId}/join`).set(...auth(guest)).expect(201);
