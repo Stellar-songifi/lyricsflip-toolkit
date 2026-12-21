@@ -212,16 +212,111 @@ describe('SorobanRpcClient endpoint health observations', () => {
       onEndpointSwitch: () => {
         throw new Error('observer failure');
       },
-      onEndpointCooldown: () => {
-        throw new Error('observer failure');
-      },
-      onEndpointRecovery: () => {
-        throw new Error('observer failure');
-      },
     } as any);
 
     const result = await client.submitTransaction({ hash: TX_HASH } as any);
     expect(result.status).toBe('SUCCESS');
     expect(result.hash).toBe(TX_HASH);
+  });
+});
+
+/**
+ * LF-105: Let callers cancel long confirmation waits.
+ *
+ * Polling has an attempt budget but a screen or worker may shut down sooner.
+ * Abandoning a local wait does not determine network outcome, so the caller
+ * receives the submitted hash with an explicit unconfirmed result and can
+ * still confirm it later through lookup.
+ */
+describe('SorobanRpcClient confirmation wait cancellation', () => {
+  const TX_HASH = 'c'.repeat(64);
+
+  function createPendingFixture() {
+    const lookupCalls: string[] = [];
+    const endpoints = [
+      {
+        url: 'https://rpc-a.example',
+        sendTransaction: vi.fn(async () => ({ status: 'PENDING', hash: TX_HASH })),
+        getTransaction: vi.fn(async (hash: string) => {
+          lookupCalls.push(hash);
+          return { status: 'NOT_FOUND', hash };
+        }),
+      },
+    ];
+    return { endpoints, lookupCalls };
+  }
+
+  function createTransport(fixture: ReturnType<typeof createPendingFixture>) {
+    return {
+      sendTransaction: async (url: string, tx: unknown) => {
+        const ep = fixture.endpoints.find((e) => e.url === url)!;
+        return ep.sendTransaction(tx);
+      },
+      getTransaction: async (url: string, hash: string) => {
+        const ep = fixture.endpoints.find((e) => e.url === url)!;
+        return ep.getTransaction(hash);
+      },
+    };
+  }
+
+  it('stops polling when cancelled between attempts and returns the hash as unconfirmed', async () => {
+    const fixture = createPendingFixture();
+    const controller = new AbortController();
+
+    const client = new SorobanRpcClient({
+      endpoints: fixture.endpoints.map((e) => e.url),
+      transport: createTransport(fixture),
+      pollIntervalMs: 1,
+      maxPollAttempts: 100,
+    } as any);
+
+    // Cancel as soon as the first lookup has been observed.
+    const originalGet = fixture.endpoints[0].getTransaction;
+    fixture.endpoints[0].getTransaction = vi.fn(async (hash: string) => {
+      const result = await originalGet(hash);
+      controller.abort();
+      return result;
+    });
+
+    const result = await client.waitForConfirmation(TX_HASH, {
+      signal: controller.signal,
+    } as any);
+
+    expect(result.hash).toBe(TX_HASH);
+    expect(result.status).toBe('unconfirmed');
+
+    const callsAtCancel = fixture.lookupCalls.length;
+    // Give any stray scheduled poll a chance to fire.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fixture.lookupCalls.length).toBe(callsAtCancel);
+  });
+
+  it('allows a later lookup to confirm the same hash after cancellation', async () => {
+    const fixture = createPendingFixture();
+    const controller = new AbortController();
+    controller.abort();
+
+    const client = new SorobanRpcClient({
+      endpoints: fixture.endpoints.map((e) => e.url),
+      transport: createTransport(fixture),
+      pollIntervalMs: 1,
+      maxPollAttempts: 100,
+    } as any);
+
+    const cancelled = await client.waitForConfirmation(TX_HASH, {
+      signal: controller.signal,
+    } as any);
+    expect(cancelled.hash).toBe(TX_HASH);
+    expect(cancelled.status).toBe('unconfirmed');
+
+    // The network later confirms the transaction; lookup must still succeed.
+    fixture.endpoints[0].getTransaction = vi.fn(async (hash: string) => ({
+      status: 'SUCCESS',
+      hash,
+    }));
+
+    const confirmed = await client.getTransaction(TX_HASH);
+    expect(confirmed.hash).toBe(TX_HASH);
+    expect(confirmed.status).toBe('SUCCESS');
   });
 });
