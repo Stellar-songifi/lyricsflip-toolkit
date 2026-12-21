@@ -1,11 +1,16 @@
 import {
   I128_MAX,
   InvalidAmountError,
+  MAX_TOKEN_DECIMALS,
+  TOKEN_DECIMALS,
   addStroops,
   assertPositiveStroops,
+  assertTokenDecimals,
+  fromBaseUnits,
   fromStroops,
   isAtLeast,
   multiplyStroops,
+  toBaseUnits,
   toBigInt,
   toStroops,
 } from './amount';
@@ -66,5 +71,49 @@ describe('amount', () => {
     expect(assertPositiveStroops('007')).toBe('7');
     expect(() => assertPositiveStroops('0')).toThrow(/greater than zero/);
     expect(() => assertPositiveStroops('-3')).toThrow(/greater than zero/);
+  });
+
+  describe('precision-aware helpers', () => {
+    it('converts 1.25 to 125 at precision two and 12500000 at seven', () => {
+      expect(toBaseUnits('1.25', 2)).toBe('125');
+      expect(toBaseUnits('1.25', 7)).toBe('12500000');
+      expect(toBaseUnits('1.25', TOKEN_DECIMALS)).toBe(toStroops('1.25'));
+    });
+
+    it('rejects excess fractional digits instead of rounding', () => {
+      expect(() => toBaseUnits('1.255', 2)).toThrow(InvalidAmountError);
+      expect(() => toBaseUnits('1.250', 2)).toThrow(InvalidAmountError);
+      expect(() => toBaseUnits('0.5', 0)).toThrow(InvalidAmountError);
+      expect(() => toBaseUnits('0.00000001', 7)).toThrow(InvalidAmountError);
+      expect(() => toBaseUnits('1.255', 2)).toThrow('at most 2 decimal places');
+    });
+
+    it('handles zero-decimal and high-precision tokens', () => {
+      expect(toBaseUnits('42', 0)).toBe('42');
+      expect(fromBaseUnits('42', 0)).toBe('42');
+      expect(toBaseUnits('1.000000000000000001', 18)).toBe('1000000000000000001');
+      expect(fromBaseUnits('1000000000000000001', 18)).toBe('1.000000000000000001');
+    });
+
+    it('round-trips through fromBaseUnits at the same precision', () => {
+      expect(fromBaseUnits('125', 2)).toBe('1.25');
+      expect(fromBaseUnits('100', 2)).toBe('1.0');
+      expect(fromBaseUnits('-5', 2)).toBe('-0.05');
+      expect(fromBaseUnits('12500000', 7)).toBe(fromStroops('12500000'));
+    });
+
+    it('keeps the i128 bound at every precision', () => {
+      expect(() => toBaseUnits(I128_MAX.toString(), 1)).toThrow('too large');
+      expect(toBaseUnits(I128_MAX.toString(), 0)).toBe(I128_MAX.toString());
+    });
+
+    it('rejects an invalid precision', () => {
+      for (const bad of [-1, 1.5, Number.NaN, MAX_TOKEN_DECIMALS + 1]) {
+        expect(() => assertTokenDecimals(bad)).toThrow(InvalidAmountError);
+        expect(() => toBaseUnits('1', bad)).toThrow(InvalidAmountError);
+        expect(() => fromBaseUnits('1', bad)).toThrow(InvalidAmountError);
+      }
+      expect(assertTokenDecimals(MAX_TOKEN_DECIMALS)).toBe(MAX_TOKEN_DECIMALS);
+    });
   });
 });

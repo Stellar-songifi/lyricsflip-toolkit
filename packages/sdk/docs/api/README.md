@@ -1414,6 +1414,15 @@ Highest platform fee the contract accepts, in basis points (10%).
 
 ***
 
+### MAX\_TOKEN\_DECIMALS
+
+> `const` **MAX\_TOKEN\_DECIMALS**: `38` = `38`
+
+Largest precision the helpers accept. An i128 holds 38 full decimal digits,
+so a larger scale could not represent even one whole token.
+
+***
+
 ### PvpEscrowError
 
 > `const` **PvpEscrowError**: `object`
@@ -1590,6 +1599,24 @@ Validates a stake and returns it normalised (no leading zeros).
 
 ***
 
+### assertTokenDecimals()
+
+> **assertTokenDecimals**(`decimals`): `number`
+
+Throws unless `decimals` is a whole number from 0 to [MAX\_TOKEN\_DECIMALS](#max_token_decimals).
+
+#### Parameters
+
+##### decimals
+
+`number`
+
+#### Returns
+
+`number`
+
+***
+
 ### bytesToHex()
 
 > **bytesToHex**(`bytes`): `string`
@@ -1657,11 +1684,36 @@ means the SDK and the contract have drifted apart.
 
 ***
 
+### fromBaseUnits()
+
+> **fromBaseUnits**(`units`, `decimals`): `string`
+
+Converts base units to a display string at the token's precision. A token
+with decimals keeps at least one decimal ("10.0"); a zero-decimal token
+shows whole numbers ("10").
+
+#### Parameters
+
+##### units
+
+`string`
+
+##### decimals
+
+`number`
+
+#### Returns
+
+`string`
+
+***
+
 ### fromStroops()
 
 > **fromStroops**(`stroops`): `string`
 
-Converts stroops to a display string, keeping at least one decimal ("10.0").
+Converts stroops to a display string at the default seven decimals, keeping
+at least one decimal ("10.0"). Same as `fromBaseUnits(stroops, TOKEN_DECIMALS)`.
 
 #### Parameters
 
@@ -1837,6 +1889,32 @@ the dashes are gone, so no hashing or truncation is needed.
 
 ***
 
+### toBaseUnits()
+
+> **toBaseUnits**(`displayAmount`, `decimals`): `string`
+
+Converts a display amount into base units at the token's precision, on the
+string itself so values like "0.1" survive exactly. `decimals` comes from
+the token's metadata (the SEP-41 `decimals()` of the token contract); see
+the README. More fractional digits than `decimals` throw rather than round,
+so "1.255" at precision two is an error, not 125 or 126.
+
+#### Parameters
+
+##### displayAmount
+
+`string`
+
+##### decimals
+
+`number`
+
+#### Returns
+
+`string`
+
+***
+
 ### toBigInt()
 
 > **toBigInt**(`stroops`): `bigint`
@@ -1859,8 +1937,8 @@ Parses a stroop string, rejecting anything that isn't a whole i128.
 
 > **toStroops**(`displayAmount`): `string`
 
-Converts a display amount ("10", "10.5", "0.0000001") into stroops, on the
-string itself so values like "0.1" survive exactly.
+Converts a display amount ("10", "10.5", "0.0000001") into stroops at the
+default seven decimals. Same as `toBaseUnits(displayAmount, TOKEN_DECIMALS)`.
 
 #### Parameters
 
