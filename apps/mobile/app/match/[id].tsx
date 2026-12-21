@@ -14,6 +14,7 @@ import {
   getPotSnapshot,
   getStakeTokenBalance,
   hasEnoughStake,
+  walletPotView,
   type PotSnapshot,
 } from '../../src/lib/escrow';
 import { getTestTokens } from '../../src/lib/test-tokens';
@@ -160,6 +161,14 @@ export default function Match() {
 
   const iAmA = wager && user ? wager.playerAId === user.id : false;
   const iStaked = wager ? Boolean(iAmA ? wager.playerAStakedAt : wager.playerBStakedAt) : false;
+  const myPotView = wallet ? walletPotView(potSnapshot, wallet.publicKey()) : null;
+  const otherPotView =
+    potSnapshot?.view && wallet
+      ? potSnapshot.view.playerA.player === wallet.publicKey()
+        ? potSnapshot.view.playerB
+        : potSnapshot.view.playerA
+      : null;
+  const fullyRefunded = potSnapshot?.view?.fullyRefunded ?? false;
   const stakeAmount = wager ? BigInt(wager.stakeAmount) : null;
   const insufficient =
     !iStaked &&
@@ -287,10 +296,40 @@ export default function Match() {
         ) : null}
         {session.status === 'cancelled' ? (
           <Body muted>The match was cancelled. Any stake was returned.</Body>
-        ) : iStaked ? (
+        ) : fullyRefunded || myPotView?.depositState === 'refunded' ? (
           <>
-            <Body muted>You're in. Waiting for your opponent's stake…</Body>
-            {pastDeadline ? (
+            <Body muted>This pot is fully refunded. Both deposits were returned.</Body>
+            {wager ? (
+              <Button
+                label="Cancel wager"
+                onPress={confirmCancel}
+                busy={cancelling}
+                disabled={cancelling}
+              />
+            ) : null}
+          </>
+        ) : myPotView?.depositState === 'returned' ? (
+          <>
+            <Body muted>
+              Your stake was returned. The remaining deposit{otherPotView ? ` (${fromStroops(otherPotView.heldAmount)})` : ''} is still held for your opponent.
+            </Body>
+            {wager ? (
+              <Button
+                label="Cancel wager"
+                onPress={confirmCancel}
+                busy={cancelling}
+                disabled={cancelling}
+              />
+            ) : null}
+          </>
+        ) : iStaked || myPotView?.depositState === 'held' ? (
+          <>
+            <Body muted>
+              {otherPotView?.depositState === 'returned'
+                ? 'Your opponent reclaimed their stake. Your deposit is still held.'
+                : "You're in. Waiting for your opponent's stake…"}
+            </Body>
+            {pastDeadline && myPotView?.claimable !== false ? (
               <>
                 <Body muted>
                   The ledger is past the pot's deadline. You can reclaim your stake now.

@@ -1,6 +1,16 @@
 import { Account, Asset, Contract, Keypair, Networks, Operation, TransactionBuilder, scValToNative, xdr } from '@stellar/stellar-sdk';
 import { randomUUID } from 'crypto';
-import { InvalidStakeEnvelopeError, PvpEscrowClient, PvpEscrowError, addressToScVal, isContractError, potIdToScVal } from './pvp-escrow-client';
+import {
+  InvalidStakeEnvelopeError,
+  PvpEscrowClient,
+  PvpEscrowError,
+  addressToScVal,
+  derivePotView,
+  isContractError,
+  potIdToScVal,
+  potViewForPlayer,
+  type OnChainPot,
+} from './pvp-escrow-client';
 import { SimulationError, SorobanRpc } from './soroban-rpc';
 
 const CONTRACT = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
@@ -136,6 +146,74 @@ describe('PvpEscrowClient', () => {
         feeRecipient: null,
       });
       read.mockRestore();
+    });
+  });
+
+  describe('derivePotView', () => {
+    const playerA = 'G...A';
+    const playerB = 'G...B';
+    const basePot: OnChainPot = {
+      playerA,
+      playerB,
+      token: 'C...TOKEN',
+      stakeAmount: '500',
+      playerAStaked: true,
+      playerBStaked: true,
+      status: 'staked',
+      deadlineLedger: 100,
+    };
+
+    it('shows A returned and B remaining after A claims', () => {
+      const view = derivePotView({ ...basePot, playerAStaked: false }, 101);
+      expect(view.pastDeadline).toBe(true);
+      expect(view.remainingPot).toBe('500');
+      expect(view.fullyRefunded).toBe(false);
+      expect(potViewForPlayer(view, playerA)).toMatchObject({
+        depositState: 'returned',
+        returnedAmount: '500',
+        heldAmount: '0',
+        claimable: false,
+      });
+      expect(potViewForPlayer(view, playerB)).toMatchObject({
+        depositState: 'held',
+        returnedAmount: '0',
+        heldAmount: '500',
+        claimable: true,
+      });
+    });
+
+    it('shows both fully refunded after B claims', () => {
+      const view = derivePotView(
+        { ...basePot, playerAStaked: false, playerBStaked: false, status: 'refunded' },
+        101,
+      );
+      expect(view.remainingPot).toBe('0');
+      expect(view.fullyRefunded).toBe(true);
+      for (const player of [playerA, playerB]) {
+        expect(potViewForPlayer(view, player)).toMatchObject({
+          depositState: 'refunded',
+          returnedAmount: '500',
+          heldAmount: '0',
+          claimable: false,
+        });
+      }
+    });
+
+    it('shows the same result regardless of claim order', () => {
+      const bFirst = derivePotView({ ...basePot, playerBStaked: false }, 101);
+      expect(potViewForPlayer(bFirst, playerA)).toMatchObject({ depositState: 'held' });
+      expect(potViewForPlayer(bFirst, playerB)).toMatchObject({ depositState: 'returned' });
+      const aFirst = derivePotView({ ...basePot, playerAStaked: false }, 101);
+      expect(potViewForPlayer(aFirst, playerA)).toMatchObject({ depositState: 'returned' });
+      expect(potViewForPlayer(aFirst, playerB)).toMatchObject({ depositState: 'held' });
+    });
+
+    it('does not allow claims before the deadline and keeps both deposits held', () => {
+      const view = derivePotView(basePot, 100);
+      expect(view.pastDeadline).toBe(false);
+      expect(view.remainingPot).toBe('1000');
+      expect(potViewForPlayer(view, playerA)?.claimable).toBe(false);
+      expect(potViewForPlayer(view, playerB)?.claimable).toBe(false);
     });
   });
 

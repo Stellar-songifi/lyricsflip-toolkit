@@ -41,6 +41,114 @@ export interface OnChainPotTerms {
   feeRecipient: string | null;
 }
 
+/**
+ * How a single player's deposit is described by {@link derivePotView}.
+ *
+ * `held`: the stake is still in the pot.
+ * `returned`: the player reclaimed their stake after the deadline and the pot
+ * is still holding the other player's stake.
+ * `refunded`: the whole pot has been refunded.
+ * `settled`: the pot was resolved and paid to the winner.
+ * `none`: no stake was deposited.
+ */
+export type PlayerDepositState = 'none' | 'held' | 'returned' | 'refunded' | 'settled';
+
+export interface PlayerPotView {
+  player: string;
+  /** True while the contract still records this player's deposit. */
+  staked: boolean;
+  depositState: PlayerDepositState;
+  /** The player's stake, in stroops. */
+  stakeAmount: Stroops;
+  /** The amount still held for this player, in stroops. */
+  heldAmount: Stroops;
+  /** The amount already returned to this player, in stroops. */
+  returnedAmount: Stroops;
+  /** True when this player can still call `claim_refund`. */
+  claimable: boolean;
+}
+
+/**
+ * A pot view derived from the contract's status and participant flags together
+ * with the observed ledger height. The contract can keep `Staked` after one
+ * player claims, so the status alone is not enough to tell whether a deposit
+ * is still held.
+ */
+export interface PotView {
+  status: OnChainPotStatus;
+  latestLedger: number;
+  pastDeadline: boolean;
+  potTotal: Stroops;
+  /** Total stake still held by the contract, in stroops. */
+  remainingPot: Stroops;
+  fullyRefunded: boolean;
+  playerA: PlayerPotView;
+  playerB: PlayerPotView;
+}
+
+/** Derives the per-player pot view from a pot and the latest ledger sequence. */
+export function derivePotView(pot: OnChainPot, latestLedger: number): PotView {
+  const stake = BigInt(pot.stakeAmount);
+  const pastDeadline = latestLedger > pot.deadlineLedger;
+  const status = pot.status;
+  const fullyRefunded = status === 'refunded';
+  const settled = status === 'resolved';
+  const claimable = pastDeadline && (status === 'open' || status === 'staked');
+
+  const one = (player: string, staked: boolean): PlayerPotView => {
+    let depositState: PlayerDepositState;
+    if (settled) {
+      depositState = 'settled';
+    } else if (fullyRefunded) {
+      depositState = 'refunded';
+    } else if (staked) {
+      depositState = 'held';
+    } else if (pastDeadline && status === 'staked') {
+      // The pot only reaches Staked once both players staked, so a clear flag
+      // on a Staked pot after the deadline means this player reclaimed.
+      depositState = 'returned';
+    } else {
+      depositState = 'none';
+    }
+
+    const heldAmount = depositState === 'held' ? stake : 0n;
+    const returnedAmount =
+      depositState === 'returned' || depositState === 'refunded' ? stake : 0n;
+    return {
+      player,
+      staked,
+      depositState,
+      stakeAmount: stake.toString(),
+      heldAmount: heldAmount.toString(),
+      returnedAmount: returnedAmount.toString(),
+      claimable: claimable && staked,
+    };
+  };
+
+  const playerA = one(pot.playerA, pot.playerAStaked);
+  const playerB = one(pot.playerB, pot.playerBStaked);
+  const remainingPot =
+    settled || fullyRefunded ? 0n : BigInt(playerA.heldAmount) + BigInt(playerB.heldAmount);
+
+  return {
+    status,
+    latestLedger,
+    pastDeadline,
+    potTotal: (stake * 2n).toString(),
+    remainingPot: remainingPot.toString(),
+    fullyRefunded,
+    playerA,
+    playerB,
+  };
+}
+
+/** Returns the view for `player`, or `null` when they are not in the pot. */
+export function potViewForPlayer(view: PotView, player: string): PlayerPotView | null {
+  if (view.playerA.player === player) return view.playerA;
+  if (view.playerB.player === player) return view.playerB;
+  return null;
+}
+
 export interface OnChainConfig {
   admin: string;
   resolver: string;
@@ -412,6 +520,17 @@ export class PvpEscrowClient {
       feeRecipient:
         feeRecipient === null || feeRecipient === undefined ? null : String(feeRecipient),
     };
+  }
+
+  /**
+   * Reads a pot and derives its per-player view against the latest ledger.
+   * Returns `null` when the contract has no pot for `potId`.
+   */
+  async getPotView(potId: string): Promise<PotView | null> {
+    const pot = await this.getPot(potId);
+    if (!pot) return null;
+    const latest = await this.rpc.withFailover((server) => server.getLatestLedger());
+    return derivePotView(pot, latest.sequence);
   }
 
   async getConfig(): Promise<OnChainConfig> {
