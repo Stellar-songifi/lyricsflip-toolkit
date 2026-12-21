@@ -1,13 +1,13 @@
 # entry_point instructions mem_bytes read_entries write_entries
 # rustc 1.98.1
 # soroban-sdk 27.0.6
-claim_refund 837007 1280890 8 4
-claim_refund_first 844078 1281842 8 4
-claim_refund_second 839474 1282318 8 4
-open_pot 678778 1258277 5 2
-pause 545757 1251899 4 2
-refund 1065047 1306362 9 5
-resolve 928677 1284422 8 4
-resolve_fee_enabled 1142969 1312514 10 5
-stake_first 869025 1284230 9 4
-stake_second 877800 1283946 8 4
+claim_refund 857524 1282910 8 4
+claim_refund_first 863495 1283862 8 4
+claim_refund_second 858764 1284338 8 4
+open_pot 813054 1266050 6 3
+pause 553058 1253443 4 2
+refund 1087738 1308586 9 5
+resolve 983607 1287879 9 4
+resolve_fee_enabled 1198611 1316466 11 5
+stake_first 894664 1286454 9 4
+stake_second 904752 1286034 8 4

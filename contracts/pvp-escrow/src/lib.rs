@@ -854,9 +854,11 @@ impl PvpEscrow {
     fn save_pot_terms(env: &Env, session_id: &BytesN<16>, terms: &PotTerms) {
         let key = DataKey::PotTerms(session_id.clone());
         env.storage().persistent().set(&key, terms);
-        env.storage()
-            .persistent()
-            .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        if Self::ttl_fits(env) {
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        }
     }
 
     /// The terms stored for a pot, or the legacy fallback (version 0 with the
@@ -864,9 +866,11 @@ impl PvpEscrow {
     fn effective_pot_terms(env: &Env, session_id: &BytesN<16>) -> Result<PotTerms, Error> {
         let key = DataKey::PotTerms(session_id.clone());
         if let Some(terms) = env.storage().persistent().get(&key) {
-            env.storage()
-                .persistent()
-                .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+            if Self::ttl_fits(env) {
+                env.storage()
+                    .persistent()
+                    .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+            }
             return Ok(terms);
         }
         let (fee_bps, fee_recipient) = Self::fee(env);

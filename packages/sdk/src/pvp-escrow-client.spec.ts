@@ -2,6 +2,7 @@ import { Account, Asset, Contract, Keypair, Networks, Operation, TransactionBuil
 import { randomUUID } from 'crypto';
 import {
   type EscrowReadiness,
+  InvalidClaimRefundEnvelopeError,
   InvalidStakeEnvelopeError,
   PvpEscrowClient,
   PvpEscrowError,
@@ -83,7 +84,7 @@ describe('PvpEscrowClient', () => {
       ['a different player', () => claimCall(CONTRACT, potId, Keypair.random().publicKey())],
     ])('rejects %s', (_, op) => {
       const tx = envelope((b) => b.addOperation(op()));
-      expect(() => client.assertIsClaimRefund(tx, potId, player)).toThrow(InvalidStakeEnvelopeError);
+      expect(() => client.assertIsClaimRefund(tx, potId, player)).toThrow(InvalidClaimRefundEnvelopeError);
     });
 
     it('rejects a stake call masquerading as a claim', () => {
@@ -114,7 +115,7 @@ describe('PvpEscrowClient', () => {
         undefined,
       );
       expect(() => client.assertIsClaimRefund(tx, potId, player)).not.toThrow();
-      expect(() => client.assertIsClaimRefund(tx, randomUUID(), player)).toThrow(InvalidStakeEnvelopeError);
+      expect(() => client.assertIsClaimRefund(tx, randomUUID(), player)).toThrow(InvalidClaimRefundEnvelopeError);
     });
   });
 
@@ -183,7 +184,7 @@ describe('PvpEscrowClient', () => {
       });
     });
 
-    it('shows both fully refunded after B claims', () => {
+    it('does not infer who deposited from a closed refund', () => {
       const view = derivePotView(
         { ...basePot, playerAStaked: false, playerBStaked: false, status: 'refunded' },
         101,
@@ -193,7 +194,7 @@ describe('PvpEscrowClient', () => {
       for (const player of [playerA, playerB]) {
         expect(potViewForPlayer(view, player)).toMatchObject({
           depositState: 'refunded',
-          returnedAmount: '500',
+          returnedAmount: null,
           heldAmount: '0',
           claimable: false,
         });

@@ -99,8 +99,8 @@ cargo build --locked -p pvp-escrow --target wasm32v1-none --release
 sha256sum target/wasm32v1-none/release/pvp_escrow.wasm
 ```
 
-The initial pin and the current release have identical executable code. The
-fixture remains fixed as the contract evolves. Update the source commit,
+The pinned build predates fee snapshots. The fixture remains fixed as the
+contract evolves. Update the source commit,
 toolchain, digest and Wasm together after reviewing storage compatibility.
 For local experiments, `PVP_ESCROW_PREVIOUS_WASM` overrides the fixture path.
 

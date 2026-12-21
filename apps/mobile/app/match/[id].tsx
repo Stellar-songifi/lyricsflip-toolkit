@@ -298,7 +298,7 @@ export default function Match() {
           <Body muted>The match was cancelled. Any stake was returned.</Body>
         ) : fullyRefunded || myPotView?.depositState === 'refunded' ? (
           <>
-            <Body muted>This pot is fully refunded. Both deposits were returned.</Body>
+            <Body muted>Refund complete. No deposits remain in this pot.</Body>
             {wager ? (
               <Button
                 label="Cancel wager"

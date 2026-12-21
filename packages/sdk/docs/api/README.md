@@ -6,6 +6,67 @@
 
 ## Classes
 
+### EventDecodeError
+
+Thrown when a contract event carries a recognized name but its fields do not
+match the expected shape, indicating drift between the SDK and the contract.
+
+`eventIndex` is the zero-based position of the event in the transaction's
+event list (spanning all contracts), so callers can pin-point which event
+in a multi-event transaction caused the failure.
+
+Unknown events (names the SDK does not recognize) are silently skipped and
+never produce this error. Only events whose names match a known type trigger
+strict field validation.
+
+#### Extends
+
+- `Error`
+
+#### Constructors
+
+##### Constructor
+
+> **new EventDecodeError**(`eventName`, `eventIndex`, `field`): [`EventDecodeError`](#eventdecodeerror)
+
+###### Parameters
+
+###### eventName
+
+`string`
+
+###### eventIndex
+
+`number`
+
+###### field
+
+`string`
+
+###### Returns
+
+[`EventDecodeError`](#eventdecodeerror)
+
+###### Overrides
+
+`Error.constructor`
+
+#### Properties
+
+##### eventIndex
+
+> `readonly` **eventIndex**: `number`
+
+Zero-based index of the offending event in the full transaction event list.
+
+##### eventName
+
+> `readonly` **eventName**: `string`
+
+The event name as published by the contract (snake_case).
+
+***
+
 ### InvalidAmountError
 
 Thrown for a malformed or out-of-range amount.
@@ -396,6 +457,66 @@ Reads a pot; `null` if the contract has none for `potId`.
 ###### Returns
 
 `Promise`\<[`OnChainPot`](#onchainpot) \| `null`\>
+
+##### getPotTerms()
+
+> **getPotTerms**(`potId`): `Promise`\<[`OnChainPotTerms`](#onchainpotterms) \| `null`\>
+
+Reads the fee terms that apply to a pot; `null` when the pot does not
+exist. New pots return their open-time snapshot; legacy pots return
+version `0` with the current contract fee.
+
+###### Parameters
+
+###### potId
+
+`string`
+
+###### Returns
+
+`Promise`\<[`OnChainPotTerms`](#onchainpotterms) \| `null`\>
+
+##### getPotView()
+
+> **getPotView**(`potId`): `Promise`\<[`PotView`](#potview) \| `null`\>
+
+Reads a pot and derives its per-player view against the latest ledger.
+Returns `null` when the contract has no pot for `potId`.
+
+###### Parameters
+
+###### potId
+
+`string`
+
+###### Returns
+
+`Promise`\<[`PotView`](#potview) \| `null`\>
+
+##### getReadiness()
+
+> **getReadiness**(`token`): `Promise`\<[`EscrowReadiness`](#escrowreadiness)\>
+
+Reads `is_paused` and `get_config` in parallel and returns a typed
+readiness snapshot. A client preparing a new match uses this to tell
+maintenance from a misconfigured token before showing the UI.
+
+- `'ready'`       — contract is live and `token` is on the allowlist.
+- `'maintenance'` — `is_paused` returned `true`; operations are suspended.
+- `'unsupported'` — running but `token` is absent from `get_config().tokens`.
+- `'unknown'`     — either read failed; check `error` for diagnostics.
+
+Never submits a transaction.
+
+###### Parameters
+
+###### token
+
+`string`
+
+###### Returns
+
+`Promise`\<[`EscrowReadiness`](#escrowreadiness)\>
 
 ##### openPot()
 
@@ -1039,6 +1160,74 @@ The token contract both players stake and are paid in.
 
 ***
 
+### OnChainPotTerms
+
+The fee terms captured when a pot opened (`get_pot_terms`).
+
+`version` is `1` for pots opened with snapshot support. Legacy pots opened
+before snapshots return `0` with the current contract fee, which is the
+fallback `resolve` uses.
+
+#### Properties
+
+##### feeBps
+
+> **feeBps**: `number`
+
+##### feeRecipient
+
+> **feeRecipient**: `string` \| `null`
+
+##### version
+
+> **version**: `number`
+
+***
+
+### PlayerPotView
+
+#### Properties
+
+##### claimable
+
+> **claimable**: `boolean`
+
+True when this player can still call `claim_refund`.
+
+##### depositState
+
+> **depositState**: [`PlayerDepositState`](#playerdepositstate)
+
+##### heldAmount
+
+> **heldAmount**: `string`
+
+The amount still held for this player, in stroops.
+
+##### player
+
+> **player**: `string`
+
+##### returnedAmount
+
+> **returnedAmount**: `string` \| `null`
+
+Returned stroops, or null when the closed pot no longer records who deposited.
+
+##### stakeAmount
+
+> **stakeAmount**: `string`
+
+The player's stake, in stroops.
+
+##### staked
+
+> **staked**: `boolean`
+
+True while the contract still records this player's deposit.
+
+***
+
 ### PotOpenedEvent
 
 #### Properties
@@ -1066,6 +1255,51 @@ The token contract both players stake and are paid in.
 ##### token
 
 > **token**: `string`
+
+***
+
+### PotView
+
+A pot view derived from the contract's status and participant flags together
+with the observed ledger height. The contract can keep `Staked` after one
+player claims, so the status alone is not enough to tell whether a deposit
+is still held.
+
+#### Properties
+
+##### fullyRefunded
+
+> **fullyRefunded**: `boolean`
+
+##### latestLedger
+
+> **latestLedger**: `number`
+
+##### pastDeadline
+
+> **pastDeadline**: `boolean`
+
+##### playerA
+
+> **playerA**: [`PlayerPotView`](#playerpotview)
+
+##### playerB
+
+> **playerB**: [`PlayerPotView`](#playerpotview)
+
+##### potTotal
+
+> **potTotal**: `string`
+
+##### remainingPot
+
+> **remainingPot**: `string`
+
+Total stake still held by the contract, in stroops.
+
+##### status
+
+> **status**: [`OnChainPotStatus`](#onchainpotstatus-1)
 
 ***
 
@@ -1332,11 +1566,41 @@ Overrides the `pollAttempts` option for this call.
 
 ## Type Aliases
 
+### EscrowReadiness
+
+> **EscrowReadiness** = \{ `config`: [`OnChainConfig`](#onchainconfig); `status`: `"ready"`; \} \| \{ `config`: [`OnChainConfig`](#onchainconfig); `status`: `"maintenance"`; \} \| \{ `config`: [`OnChainConfig`](#onchainconfig); `status`: `"unsupported"`; `token`: `string`; \} \| \{ `error`: `unknown`; `status`: `"unknown"`; \}
+
+A snapshot of whether the escrow contract can open a new match for a given
+token. Returned by [PvpEscrowClient.getReadiness](#getreadiness).
+
+Narrow on `status`:
+- `'ready'`       — live and the token is accepted.
+- `'maintenance'` — paused; operations are suspended contract-wide.
+- `'unsupported'` — running but the token is not on the allowlist.
+- `'unknown'`     — a read call failed; `error` carries the thrown value.
+
+***
+
 ### OnChainPotStatus
 
 > **OnChainPotStatus** = `"open"` \| `"staked"` \| `"resolved"` \| `"refunded"`
 
 Mirrors the contract's `PotStatus` (`#[repr(u32)]`: 0..3).
+
+***
+
+### PlayerDepositState
+
+> **PlayerDepositState** = `"none"` \| `"held"` \| `"returned"` \| `"refunded"` \| `"settled"`
+
+How a single player's deposit is described by [derivePotView](#derivepotview).
+
+`held`: the stake is still in the pot.
+`returned`: the player reclaimed their stake after the deadline and the pot
+is still holding the other player's stake.
+`refunded`: the whole pot has been refunded.
+`settled`: the pot was resolved and paid to the winner.
+`none`: no stake was deposited.
 
 ***
 
@@ -1438,6 +1702,10 @@ The contract's error codes (`contracts/pvp-escrow/src/lib.rs`).
 ##### DeadlineNotReached
 
 > `readonly` **DeadlineNotReached**: `15` = `15`
+
+##### DeadlineOverflow
+
+> `readonly` **DeadlineOverflow**: `22` = `22`
 
 ##### DeadlinePassed
 
@@ -1684,6 +1952,28 @@ means the SDK and the contract have drifted apart.
 
 ***
 
+### derivePotView()
+
+> **derivePotView**(`pot`, `latestLedger`): [`PotView`](#potview)
+
+Derives the per-player pot view from a pot and the latest ledger sequence.
+
+#### Parameters
+
+##### pot
+
+[`OnChainPot`](#onchainpot)
+
+##### latestLedger
+
+`number`
+
+#### Returns
+
+[`PotView`](#potview)
+
+***
+
 ### fromBaseUnits()
 
 > **fromBaseUnits**(`units`, `decimals`): `string`
@@ -1886,6 +2176,28 @@ the dashes are gone, so no hashing or truncation is needed.
 #### Returns
 
 `ScVal`
+
+***
+
+### potViewForPlayer()
+
+> **potViewForPlayer**(`view`, `player`): [`PlayerPotView`](#playerpotview) \| `null`
+
+Returns the view for `player`, or `null` when they are not in the pot.
+
+#### Parameters
+
+##### view
+
+[`PotView`](#potview)
+
+##### player
+
+`string`
+
+#### Returns
+
+[`PlayerPotView`](#playerpotview) \| `null`
 
 ***
 

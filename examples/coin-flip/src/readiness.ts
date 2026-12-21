@@ -31,7 +31,7 @@ export async function checkReadiness(
       log.warn(`Token ${readiness.token} is not on the escrow allowlist`);
       break;
     case 'unknown':
-      log.error(`Escrow readiness check failed: ${(readiness.error as Error)?.message ?? readiness.error}`);
+      log.error('Escrow readiness check failed');
       break;
   }
   return readiness;

@@ -62,8 +62,8 @@ export interface PlayerPotView {
   stakeAmount: Stroops;
   /** The amount still held for this player, in stroops. */
   heldAmount: Stroops;
-  /** The amount already returned to this player, in stroops. */
-  returnedAmount: Stroops;
+  /** Returned stroops, or null when the closed pot no longer records who deposited. */
+  returnedAmount: Stroops | null;
   /** True when this player can still call `claim_refund`. */
   claimable: boolean;
 }
@@ -112,15 +112,14 @@ export function derivePotView(pot: OnChainPot, latestLedger: number): PotView {
     }
 
     const heldAmount = depositState === 'held' ? stake : 0n;
-    const returnedAmount =
-      depositState === 'returned' || depositState === 'refunded' ? stake : 0n;
+    const returnedAmount = fullyRefunded ? null : depositState === 'returned' ? stake : 0n;
     return {
       player,
       staked,
       depositState,
       stakeAmount: stake.toString(),
       heldAmount: heldAmount.toString(),
-      returnedAmount: returnedAmount.toString(),
+      returnedAmount: returnedAmount?.toString() ?? null,
       claimable: claimable && staked,
     };
   };
