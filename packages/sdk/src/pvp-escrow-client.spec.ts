@@ -1,6 +1,6 @@
 import { Account, Asset, Contract, Keypair, Networks, Operation, TransactionBuilder, scValToNative, xdr } from '@stellar/stellar-sdk';
 import { randomUUID } from 'crypto';
-import { InvalidStakeEnvelopeError, PvpEscrowClient, addressToScVal, isContractError, potIdToScVal } from './pvp-escrow-client';
+import { EscrowReadiness, InvalidStakeEnvelopeError, PvpEscrowClient, addressToScVal, isContractError, potIdToScVal } from './pvp-escrow-client';
 import { SimulationError, SorobanRpc } from './soroban-rpc';
 
 const CONTRACT = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
@@ -184,5 +184,80 @@ describe('PvpEscrowClient', () => {
         server.buildInvocation(new Account(player, '1'), CONTRACT, 'stake', []),
       ).rejects.toMatchObject({ name: 'SimulationError', contractErrorCode: 5 });
     });
+  });
+});
+
+const TOKEN = 'CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA';
+const OTHER_TOKEN = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
+
+const baseConfig = {
+  admin: Keypair.random().publicKey(),
+  resolver: Keypair.random().publicKey(),
+  tokens: [TOKEN],
+  feeBps: 0,
+  feeRecipient: null,
+};
+
+describe('PvpEscrowClient.getReadiness', () => {
+  function makeClient(isPaused: boolean | Error, config: typeof baseConfig | Error) {
+    const sorobanRpc = new SorobanRpc({ rpcUrl: 'http://localhost:1', networkPassphrase: Networks.TESTNET });
+    const escrow = new PvpEscrowClient(sorobanRpc, CONTRACT);
+    jest.spyOn(sorobanRpc, 'read').mockImplementation((_contractId, method) => {
+      if (method === 'is_paused') {
+        if (isPaused instanceof Error) return Promise.reject(isPaused);
+        return Promise.resolve(isPaused);
+      }
+      // get_config
+      if (config instanceof Error) return Promise.reject(config);
+      // Return the raw shape getConfig() expects
+      return Promise.resolve({
+        admin: config.admin,
+        resolver: config.resolver,
+        tokens: config.tokens,
+        fee_bps: config.feeBps,
+        fee_recipient: config.feeRecipient,
+      });
+    });
+    return escrow;
+  }
+
+  it('reports maintenance when the contract is paused', async () => {
+    const escrow = makeClient(true, baseConfig);
+    const result = await escrow.getReadiness(TOKEN);
+    expect(result.status).toBe('maintenance');
+    expect((result as Extract<EscrowReadiness, { status: 'maintenance' }>).config.tokens).toEqual([TOKEN]);
+  });
+
+  it('reports unsupported when the token is absent from the allowlist', async () => {
+    const escrow = makeClient(false, baseConfig);
+    const result = await escrow.getReadiness(OTHER_TOKEN);
+    expect(result.status).toBe('unsupported');
+    const r = result as Extract<EscrowReadiness, { status: 'unsupported' }>;
+    expect(r.token).toBe(OTHER_TOKEN);
+    expect(r.config.tokens).toEqual([TOKEN]);
+  });
+
+  it('reports ready when the contract is live and the token is accepted', async () => {
+    const escrow = makeClient(false, baseConfig);
+    const result = await escrow.getReadiness(TOKEN);
+    expect(result.status).toBe('ready');
+    expect((result as Extract<EscrowReadiness, { status: 'ready' }>).config.feeBps).toBe(0);
+  });
+
+  it('reports unknown when a read call fails, and carries the error', async () => {
+    const cause = new Error('RPC timeout');
+    const escrow = makeClient(cause, baseConfig);
+    const result = await escrow.getReadiness(TOKEN);
+    expect(result.status).toBe('unknown');
+    expect((result as Extract<EscrowReadiness, { status: 'unknown' }>).error).toBe(cause);
+  });
+
+  it('submits no transaction', async () => {
+    const sorobanRpc = new SorobanRpc({ rpcUrl: 'http://localhost:1', networkPassphrase: Networks.TESTNET });
+    const escrow = new PvpEscrowClient(sorobanRpc, CONTRACT);
+    jest.spyOn(sorobanRpc, 'read').mockResolvedValue(false);
+    const send = jest.spyOn(sorobanRpc.server, 'sendTransaction');
+    await escrow.getReadiness(TOKEN).catch(() => {/* getConfig will throw, that's fine */});
+    expect(send).not.toHaveBeenCalled();
   });
 });
