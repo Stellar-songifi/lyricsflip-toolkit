@@ -3,6 +3,32 @@ import type { Stroops } from './amount';
 import { bytesToHex } from './bytes';
 import type { ResolvedEvent } from './pvp-escrow-client';
 
+/**
+ * Thrown when a contract event carries a recognized name but its fields do not
+ * match the expected shape, indicating drift between the SDK and the contract.
+ *
+ * `eventIndex` is the zero-based position of the event in the transaction's
+ * event list (spanning all contracts), so callers can pin-point which event
+ * in a multi-event transaction caused the failure.
+ *
+ * Unknown events (names the SDK does not recognize) are silently skipped and
+ * never produce this error. Only events whose names match a known type trigger
+ * strict field validation.
+ */
+export class EventDecodeError extends Error {
+  /** Zero-based index of the offending event in the full transaction event list. */
+  readonly eventIndex: number;
+  /** The event name as published by the contract (snake_case). */
+  readonly eventName: string;
+
+  constructor(eventName: string, eventIndex: number, field: string) {
+    super(`Malformed ${eventName} event at index ${eventIndex}: bad or missing "${field}"`);
+    this.name = 'EventDecodeError';
+    this.eventName = eventName;
+    this.eventIndex = eventIndex;
+  }
+}
+
 export interface PotOpenedEvent {
   sessionId: string;
   playerA: string;
@@ -63,12 +89,14 @@ export function decodePvpEscrowEvents(
 ): PvpEscrowEvent[] {
   if (result.status !== rpc.Api.GetTransactionStatus.SUCCESS) return [];
   const decoded: PvpEscrowEvent[] = [];
-  for (const event of contractEvents(result.resultMetaXdr)) {
+  const allEvents = contractEvents(result.resultMetaXdr);
+  for (let i = 0; i < allEvents.length; i++) {
+    const event = allEvents[i];
     if (event.type.name !== 'contract') continue;
     if (contractId !== undefined) {
       if (!event.contractId || StrKey.encodeContract(event.contractId.value) !== contractId) continue;
     }
-    const known = decodeEvent(event.body.v0);
+    const known = decodeEvent(event.body.v0, i);
     if (known) decoded.push(known);
   }
   return decoded;
@@ -84,12 +112,18 @@ function contractEvents(meta: xdr.TransactionMeta): xdr.ContractEvent[] {
 /**
  * `#[contractevent]` publishes the snake_case struct name as the first topic,
  * the `#[topic]` field next, and the remaining fields as a map keyed by name.
+ *
+ * Unknown event names return `null` and are silently skipped by the caller.
+ * Known names that fail field validation throw {@link EventDecodeError}.
+ *
+ * @param eventIndex Zero-based index of this event in the full transaction
+ *   event list, included in any thrown {@link EventDecodeError}.
  */
-function decodeEvent(body: xdr.ContractEventV0): PvpEscrowEvent | null {
+function decodeEvent(body: xdr.ContractEventV0, eventIndex: number): PvpEscrowEvent | null {
   const [name, topic] = body.topics.map((value) => scValToNative(value) as unknown);
   const data = () => (scValToNative(body.data) ?? {}) as Record<string, unknown>;
   const bad = (field: string): never => {
-    throw new Error(`Malformed ${String(name)} event: bad or missing "${field}"`);
+    throw new EventDecodeError(String(name), eventIndex, field);
   };
   const text = (value: unknown, field: string): string => (typeof value === 'string' ? value : bad(field));
   const amount = (value: unknown, field: string): Stroops =>

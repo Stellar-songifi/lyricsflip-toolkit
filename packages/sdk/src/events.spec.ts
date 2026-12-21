@@ -1,5 +1,5 @@
 import { Address, Keypair, StrKey, nativeToScVal, rpc, xdr } from '@stellar/stellar-sdk';
-import { decodePvpEscrowEvents } from './events';
+import { EventDecodeError, decodePvpEscrowEvents } from './events';
 import { PvpEscrowClient } from './pvp-escrow-client';
 import { SorobanRpc } from './soroban-rpc';
 
@@ -121,6 +121,34 @@ describe('decodePvpEscrowEvents', () => {
   it('rejects a known event with the wrong fields', () => {
     const broken = event('staked', sessionId, { player: address(ALICE) });
     expect(() => decodePvpEscrowEvents(result([broken]))).toThrow(/stake_amount/);
+  });
+
+  it('identifies the index and name of a malformed second known event', () => {
+    // Index 0: a valid resolved event. Index 1: a staked event missing stake_amount.
+    const good = resolved();
+    const broken = event('staked', sessionId, { player: address(ALICE) });
+    let caught: unknown;
+    try {
+      decodePvpEscrowEvents(result([good, broken]));
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(EventDecodeError);
+    const err = caught as EventDecodeError;
+    expect(err.eventIndex).toBe(1);
+    expect(err.eventName).toBe('staked');
+    expect(err.message).toMatch(/stake_amount/);
+  });
+
+  it('skips a token transfer without disturbing surrounding event order', () => {
+    // token transfer (unknown name) sits between two valid pvp-escrow events
+    const transfer = event('transfer', address(ALICE), {});
+    const staked = event('staked', sessionId, { player: address(ALICE), stake_amount: i128(100n) });
+    const claimed = event('claimed', sessionId, { player: address(BOB), amount: i128(100n) });
+    const decoded = decodePvpEscrowEvents(result([staked, transfer, claimed]), CONTRACT);
+    expect(decoded).toHaveLength(2);
+    expect(decoded[0]).toMatchObject({ type: 'Staked' });
+    expect(decoded[1]).toMatchObject({ type: 'Claimed' });
   });
 });
 
