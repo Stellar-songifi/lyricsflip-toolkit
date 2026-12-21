@@ -125,3 +125,103 @@ describe('SorobanRpcClient ambiguity across failover and restart', () => {
     expect(fixture.lookupCalls.some((c) => c.hash === TX_HASH)).toBe(true);
   });
 });
+
+/**
+ * LF-104: Expose endpoint health observations.
+ *
+ * Cooldown and failover decisions happen inside the RPC wrapper. Hosts need
+ * bounded-cardinality observations (logical endpoint labels + elapsed time)
+ * to attribute longer waits to an endpoint or operation.
+ */
+describe('SorobanRpcClient endpoint health observations', () => {
+  const TX_HASH = 'b'.repeat(64);
+
+  function createOutageFixture() {
+    let healthy = false;
+    const endpoints = [
+      {
+        url: 'https://rpc-a.example',
+        sendTransaction: vi.fn(async () => {
+          if (!healthy) throw new Error('ECONNREFUSED: endpoint down');
+          return { status: 'SUCCESS', hash: TX_HASH };
+        }),
+        getTransaction: vi.fn(async (hash: string) => ({ status: 'SUCCESS', hash })),
+      },
+      {
+        url: 'https://rpc-b.example',
+        sendTransaction: vi.fn(async () => ({ status: 'SUCCESS', hash: TX_HASH })),
+        getTransaction: vi.fn(async (hash: string) => ({ status: 'SUCCESS', hash })),
+      },
+    ];
+    return {
+      endpoints,
+      setHealthy(value: boolean) {
+        healthy = value;
+      },
+    };
+  }
+
+  function createTransport(fixture: ReturnType<typeof createOutageFixture>) {
+    return {
+      sendTransaction: async (url: string, tx: unknown) => {
+        const ep = fixture.endpoints.find((e) => e.url === url)!;
+        return ep.sendTransaction(tx);
+      },
+      getTransaction: async (url: string, hash: string) => {
+        const ep = fixture.endpoints.find((e) => e.url === url)!;
+        return ep.getTransaction(hash);
+      },
+    };
+  }
+
+  it('emits one switch and a later recovery during a simulated outage', async () => {
+    const fixture = createOutageFixture();
+    const switches: Array<{ from: string; to: string; elapsedMs: number }> = [];
+    const cooldowns: Array<{ endpoint: string; elapsedMs: number }> = [];
+    const recoveries: Array<{ endpoint: string; elapsedMs: number }> = [];
+
+    const client = new SorobanRpcClient({
+      endpoints: fixture.endpoints.map((e) => e.url),
+      transport: createTransport(fixture),
+      onEndpointSwitch: (event: any) => switches.push(event),
+      onEndpointCooldown: (event: any) => cooldowns.push(event),
+      onEndpointRecovery: (event: any) => recoveries.push(event),
+    } as any);
+
+    // Outage: endpoint A fails, client switches to B.
+    const result = await client.submitTransaction({ hash: TX_HASH } as any);
+    expect(result.status).toBe('SUCCESS');
+    expect(switches.length).toBe(1);
+    expect(switches[0].from).not.toBe(switches[0].to);
+    expect(typeof switches[0].elapsedMs).toBe('number');
+    expect(cooldowns.length).toBeGreaterThanOrEqual(1);
+    expect(typeof cooldowns[0].elapsedMs).toBe('number');
+
+    // Endpoint A recovers; a later operation should observe recovery.
+    fixture.setHealthy(true);
+    await client.submitTransaction({ hash: TX_HASH } as any);
+    expect(recoveries.length).toBeGreaterThanOrEqual(1);
+    expect(typeof recoveries[0].elapsedMs).toBe('number');
+  });
+
+  it('leaves the transaction result unchanged when an observer throws', async () => {
+    const fixture = createOutageFixture();
+    const client = new SorobanRpcClient({
+      endpoints: fixture.endpoints.map((e) => e.url),
+      transport: createTransport(fixture),
+      onEndpointSwitch: () => {
+        throw new Error('observer failure');
+      },
+      onEndpointCooldown: () => {
+        throw new Error('observer failure');
+      },
+      onEndpointRecovery: () => {
+        throw new Error('observer failure');
+      },
+    } as any);
+
+    const result = await client.submitTransaction({ hash: TX_HASH } as any);
+    expect(result.status).toBe('SUCCESS');
+    expect(result.hash).toBe(TX_HASH);
+  });
+});
