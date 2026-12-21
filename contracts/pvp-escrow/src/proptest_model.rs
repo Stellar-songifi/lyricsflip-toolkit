@@ -444,7 +444,7 @@ fn resolved_and_partially_refunded_pots_reconcile_per_token() {
     assert_eq!(model.deposited, 5_000);
     assert_eq!(model.withdrawn, 2_500);
     assert_eq!(model.held, 2_500);
-    assert!(model.a_staked && model.b_staked);
+    assert!(!model.a_staked && model.b_staked);
     // The resolved pot is fully settled.
     let resolved = world.models[0].as_ref().unwrap();
     assert_eq!(resolved.deposited, resolved.withdrawn);

@@ -1401,7 +1401,10 @@ fn upgrade_rehearsal_settles_pots_created_by_the_previous_wasm() {
 
     // Deploy the previous release and create representative pots with it.
     let previous = previous_wasm();
+    // The admin authorizes the constructor inside the deployment call.
+    env.mock_all_auths_allowing_non_root_auth();
     let contract_id = env.register(previous.as_slice(), (&admin, &resolver, &sac.address()));
+    env.mock_all_auths();
     let escrow = PvpEscrowClient::new(&env, &contract_id);
 
     let open_id = BytesN::from_array(&env, &[11u8; 16]);

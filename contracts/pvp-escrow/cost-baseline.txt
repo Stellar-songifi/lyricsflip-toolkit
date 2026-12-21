@@ -1,19 +1,13 @@
 # entry_point instructions mem_bytes read_entries write_entries
-# Measured with: rustc 1.84.1 (229f7e59c 2025-02-28), soroban-sdk 22.0.7
-# Tolerances: instructions +/-2%, mem_bytes +/-2%, read_entries/write_entries exact
-#
-# Scenario: fee-enabled resolution (resolve with platform fee enabled)
-resolve_fee_enabled 842793 1272511 8 4
-#
-# Scenario: single refund (refund of a single staked pot)
-refund_single 1025223 1295028 9 5
-#
-# Scenario: sequential claims (claim_refund called twice in sequence)
-claim_refund_sequential 807037 1270429 8 4
-claim_refund 807037 1270429 8 4
-open_pot 593597 1246893 5 2
-pause 495755 1240778 4 2
-refund 1025223 1295028 9 5
-resolve 842793 1272511 8 4
-stake_first 829697 1272977 9 4
-stake_second 838472 1272693 8 4
+# rustc 1.98.1
+# soroban-sdk 27.0.6
+claim_refund 837007 1280890 8 4
+claim_refund_first 844078 1281842 8 4
+claim_refund_second 839474 1282318 8 4
+open_pot 678778 1258277 5 2
+pause 545757 1251899 4 2
+refund 1065047 1306362 9 5
+resolve 928677 1284422 8 4
+resolve_fee_enabled 1142969 1312514 10 5
+stake_first 869025 1284230 9 4
+stake_second 877800 1283946 8 4
