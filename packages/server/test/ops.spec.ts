@@ -46,7 +46,7 @@ describe('operator tooling for failed wagers (#57)', () => {
     await request(server).get('/ops/wagers/failed').expect(403);
     await request(server).get('/ops/wagers/failed').set('x-player', alice.id).expect(403);
     await request(server).post(`/ops/wagers/${wager.id}/force-refund`).set('x-player', alice.id).send({ reason: 'x' }).expect(403);
-    expect(await h.wagers.auditTrail(wager.id)).toEqual([]);
+    expect(await h.wagers.auditTrail(wager.id)).toEqual({ items: [], nextCursor: null });
   });
 
   it('lists failed wagers with the reason and the pot', async () => {
@@ -63,7 +63,7 @@ describe('operator tooling for failed wagers (#57)', () => {
     const res = await act(wager.id, 'retry-settlement', { reason: 'RPC is back' }).expect(200);
 
     expect(res.body).toMatchObject({ status: WagerStatus.WON, failureReason: null });
-    const [row, ...rest] = await h.wagers.auditTrail(wager.id);
+    const [row, ...rest] = (await h.wagers.auditTrail(wager.id)).items;
     expect(rest).toEqual([]);
     expect(row).toMatchObject({
       operatorId: 'olive',
@@ -93,7 +93,7 @@ describe('operator tooling for failed wagers (#57)', () => {
     const res = await act(wager.id, 'mark-resolved', body).expect(200);
 
     expect(res.body).toMatchObject({ status: WagerStatus.WON, settlementTxHash: 'manual-tx' });
-    expect((await h.wagers.auditTrail(wager.id)).map((r) => r.outcome)).toEqual(['refused', 'applied']);
+    expect((await h.wagers.auditTrail(wager.id)).items.map((r) => r.outcome)).toEqual(['refused', 'applied']);
     expect(h.gateway.calls).toEqual([]);
   });
 
@@ -108,7 +108,7 @@ describe('operator tooling for failed wagers (#57)', () => {
 
     expect((await h.wagers.findById(wager.id)).status).toBe(WagerStatus.FAILED);
     expect(h.gateway.calls).toEqual([]);
-    const trail = await h.wagers.auditTrail(wager.id);
+    const trail = (await h.wagers.auditTrail(wager.id)).items;
     expect(trail.map((r) => r.outcome)).toEqual(['refused', 'refused', 'refused']);
   });
 
@@ -126,7 +126,7 @@ describe('operator tooling for failed wagers (#57)', () => {
       act(wager.id, 'force-refund', { reason: 'b' }, 'omar'),
     ]);
     expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
-    expect((await h.wagers.auditTrail(wager.id)).map((r) => r.outcome).sort()).toEqual(['applied', 'refused']);
+    expect((await h.wagers.auditTrail(wager.id)).items.map((r) => r.outcome).sort()).toEqual(['applied', 'refused']);
   });
 
   it('requires a reason', async () => {
@@ -144,5 +144,12 @@ describe('operator tooling for failed wagers (#57)', () => {
     });
     expect(() => parseCommand(['refund', 'w1'])).toThrow(/Usage/);
     expect(() => parseCommand(['nope'])).toThrow(/Usage/);
+    expect(parseCommand(['audit', 'w1', '--limit', '20', '--cursor', 'abc'])).toEqual({
+      method: 'GET',
+      path: '/ops/wagers/w1/audit?limit=20&cursor=abc',
+    });
+    expect(() => parseCommand(['audit', 'w1', '--limit', '101'])).toThrow(/Usage/);
+    expect(() => parseCommand(['audit', 'w1', '--cursor'])).toThrow(/Usage/);
+    expect(() => parseCommand(['retry', 'w1', '--reason', 'r', '--cursor', 'abc'])).toThrow(/Usage/);
   });
 });

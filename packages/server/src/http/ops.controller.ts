@@ -6,13 +6,14 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   UseGuards,
   ValidationPipe,
 } from '@nestjs/common';
 import { WagerService } from '../wager/wager.service';
-import { MarkResolvedDto, OperatorActionDto } from './dto';
+import { ListAuditDto, MarkResolvedDto, OperatorActionDto } from './dto';
 import { OperatorId, PvpOperatorGuard } from './operator.guard';
-import { FailedWagerDto, WagerAuditDto, WagerDto } from './response.dto';
+import { FailedWagerDto, WagerAuditPageDto, WagerDto } from './response.dto';
 import {
   ApiBadRequestResponse,
   ApiBearerAuth,
@@ -46,12 +47,21 @@ export class OpsController {
     return this.wagers.listFailed();
   }
 
-  @ApiOperation({ summary: 'The operator actions taken on a wager' })
+  @ApiOperation({
+    summary: 'The operator actions taken on a wager, oldest first, ordered by (createdAt, id)',
+  })
   @ApiParam({ name: 'id', format: 'uuid' })
-  @ApiOkResponse({ type: WagerAuditDto, isArray: true })
+  @ApiOkResponse({ type: WagerAuditPageDto })
+  @ApiBadRequestResponse({ description: 'Invalid limit or cursor.' })
   @Get(':id/audit')
-  audit(@Param('id', ParseUUIDPipe) id: string) {
-    return this.wagers.auditTrail(id);
+  audit(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query(new ValidationPipe({ whitelist: true })) query: ListAuditDto,
+  ) {
+    return this.wagers.auditTrail(id, {
+      limit: query.limit === undefined ? undefined : Number(query.limit),
+      cursor: query.cursor,
+    });
   }
 
   @ApiOperation({ summary: 'Retry the recorded settlement of a failed wager' })

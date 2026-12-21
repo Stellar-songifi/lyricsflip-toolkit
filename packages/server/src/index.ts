@@ -20,10 +20,13 @@ export type {
   MatchResult,
   ListWagersQuery,
   WagerPage,
+  AuditTrailQuery,
+  AuditTrailPage,
   FailedWager,
 } from './wager/wager.service';
 export { WagerAudit } from './wager/wager-audit.entity';
 export type { OperatorActionName, OperatorActionOutcome } from './wager/wager-audit.entity';
+export { DEFAULT_AUDIT_PAGE_SIZE, MAX_AUDIT_PAGE_SIZE } from './wager/wager.service';
 export type { PvpEvent, PvpEventType } from './wager/wager.events';
 export { WalletLink } from './wallet/wallet-link.entity';
 export { WalletLinkService } from './wallet/wallet-link.service';

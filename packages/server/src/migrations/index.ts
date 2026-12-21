@@ -6,11 +6,12 @@ import { AddWagerNextAttemptAt1760000000003 } from './1760000000003-AddWagerNext
 import { AddWagerListIndexes1760000000004 } from './1760000000004-AddWagerListIndexes';
 import { CreatePvpWagerAudit1760000000005 } from './1760000000005-CreatePvpWagerAudit';
 import { AddWagerFailureCategory1760000000006 } from './1760000000006-AddWagerFailureCategory';
+import { AddWagerAuditCursorIndex1760000000007 } from './1760000000007-AddWagerAuditCursorIndex';
 
 /** Migrations to add to the host app's TypeORM `migrations`.
  *
  * Timestamp convention: every future migration MUST use a distinct
- * timestamp greater than all existing ones (next: 1760000000006, then
+ * timestamp greater than all existing ones (next: 1760000000008, then
  * increment by one per migration) and be appended in timestamp order.
  * `AddWagerInvariantChecks1760000000002` and
  * `CreatePvpWagerEvents1760000000002` historically share 1760000000002;
@@ -27,4 +28,5 @@ export const PVP_MIGRATIONS = [
   AddWagerListIndexes1760000000004,
   CreatePvpWagerAudit1760000000005,
   AddWagerFailureCategory1760000000006,
+  AddWagerAuditCursorIndex1760000000007,
 ];
