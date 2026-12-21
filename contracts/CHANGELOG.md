@@ -4,6 +4,19 @@ Notable changes to the contracts in this workspace. The crate version in each
 `Cargo.toml` tracks the deployed Wasm, so a bump here is what tells operators a
 redeploy is needed.
 
+## pvp-escrow unreleased
+
+### Added
+
+- **Fee-terms snapshot per pot.** `open_pot` stores a versioned `PotTerms`
+  record (new additive `DataKey::PotTerms(session_id)` key) capturing
+  `fee_bps` and `fee_recipient` at open time. `resolve` uses the snapshot, so
+  later `set_fee` changes do not alter quoted payouts for existing pots. New
+  entry point `get_pot_terms(session_id)` exposes the terms to readers. Legacy
+  pots without a snapshot remain readable and fall back to the current
+  configuration at resolution time (version `0`). See
+  `pvp-escrow/docs/upgrade.md`.
+
 ## pvp-escrow 0.3.0 (multiple stake tokens)
 
 ### Changed (breaking)

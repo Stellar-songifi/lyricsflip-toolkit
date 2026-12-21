@@ -49,6 +49,26 @@ If any box can't be ticked, use [a new deployment](#breaking-changes-new-deploym
 `DataKey::Tokens`): move to it with a new deployment and drain, never with
 `upgrade`.
 
+## Fee-terms snapshots
+
+`open_pot` snapshots the current fee configuration into a versioned
+`PotTerms { version, fee_bps, fee_recipient }` record under the additive
+`DataKey::PotTerms(session_id)` key. `resolve` uses that snapshot, so a later
+`set_fee` cannot change the payout quoted to players when the pot opened.
+
+- **New pots (version 1):** the terms are fixed at `open_pot`. `get_pot_terms`
+  returns the snapshot and the `Resolved` event reports the fee that was
+  actually charged.
+- **Existing pots (legacy fallback):** pots stored before this change have no
+  `PotTerms` key. The `Pot` struct layout is unchanged, so they remain readable.
+  `get_pot_terms` returns version `0` with the current configuration, and
+  `resolve` uses that current configuration - the same behaviour those pots had
+  before. No data migration is needed; the fallback applies automatically until
+  the pot settles.
+- **In-place upgrade:** additive `DataKey` and a new entry point, with no change
+  to existing stored structs, so this can ship with `upgrade` (see the checklist
+  above).
+
 ## Runbook: in-place upgrade
 
 Variables used below:

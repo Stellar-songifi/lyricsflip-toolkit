@@ -28,6 +28,19 @@ export interface OnChainPot {
   deadlineLedger: number;
 }
 
+/**
+ * The fee terms captured when a pot opened (`get_pot_terms`).
+ *
+ * `version` is `1` for pots opened with snapshot support. Legacy pots opened
+ * before snapshots return `0` with the current contract fee, which is the
+ * fallback `resolve` uses.
+ */
+export interface OnChainPotTerms {
+  version: number;
+  feeBps: number;
+  feeRecipient: string | null;
+}
+
 export interface OnChainConfig {
   admin: string;
   resolver: string;
@@ -371,6 +384,31 @@ export class PvpEscrowClient {
       playerBStaked: Boolean(raw.player_b_staked),
       status: decodeStatus(raw.status),
       deadlineLedger: Number(raw.deadline_ledger),
+    };
+  }
+
+  /**
+   * Reads the fee terms that apply to a pot; `null` when the pot does not
+   * exist. New pots return their open-time snapshot; legacy pots return
+   * version `0` with the current contract fee.
+   */
+  async getPotTerms(potId: string): Promise<OnChainPotTerms | null> {
+    let raw: Record<string, unknown>;
+    try {
+      raw = (await this.rpc.read(this.contractId, 'get_pot_terms', [potIdToScVal(potId)])) as Record<
+        string,
+        unknown
+      >;
+    } catch (err) {
+      if (isContractError(err, PvpEscrowError.PotNotFound)) return null;
+      throw err;
+    }
+    const feeRecipient = raw.fee_recipient;
+    return {
+      version: Number(raw.version ?? 0),
+      feeBps: Number(raw.fee_bps ?? 0),
+      feeRecipient:
+        feeRecipient === null || feeRecipient === undefined ? null : String(feeRecipient),
     };
   }
 
