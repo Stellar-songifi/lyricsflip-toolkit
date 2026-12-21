@@ -16,6 +16,7 @@ describe("WagerReconcilerService metrics", () => {
   };
 
   beforeEach(() => jest.clearAllMocks());
+  afterEach(() => jest.restoreAllMocks());
 
   it.each([
     [true, "success"],
@@ -31,7 +32,10 @@ describe("WagerReconcilerService metrics", () => {
       isReleased: false,
     };
     const dataSource = { createQueryRunner: jest.fn(() => runner) };
-    const wagers = { findNeedingAttention: jest.fn().mockResolvedValue([]) };
+    const wagers = {
+      findNeedingAttention: jest.fn().mockResolvedValue([]),
+      countNeedingAttention: jest.fn().mockResolvedValue(0),
+    };
     const reconciler = new WagerReconcilerService(
       wagers as never,
       dataSource as never,
@@ -43,6 +47,8 @@ describe("WagerReconcilerService metrics", () => {
     expect(observations).toHaveBeenCalledWith({
       outcome,
       durationSeconds: expect.any(Number),
+      backlog: 0,
+      selected: 0,
       attempted: 0,
       failed: 0,
       deferred: 0,
@@ -67,6 +73,8 @@ describe("WagerReconcilerService metrics", () => {
     expect(observations).toHaveBeenCalledWith({
       outcome: "failed",
       durationSeconds: expect.any(Number),
+      backlog: 0,
+      selected: 0,
       attempted: 0,
       failed: 0,
       deferred: 0,
@@ -85,6 +93,7 @@ describe("WagerReconcilerService metrics", () => {
       isReleased: false,
     };
     const wagers = {
+      countNeedingAttention: jest.fn().mockResolvedValue(1),
       findNeedingAttention: jest
         .fn()
         .mockResolvedValue([{ id: "wager-1", status: "settling" }]),
@@ -92,7 +101,7 @@ describe("WagerReconcilerService metrics", () => {
         id: "wager-1",
         status: "failed",
         failureCategory: "retries_exhausted",
-        attempts: 8,
+        failureAttempts: 8,
         failureReason: "Settlement did not land after 8 attempts",
       }),
     };
@@ -124,6 +133,7 @@ describe("WagerReconcilerService metrics", () => {
       isReleased: false,
     };
     const wagers = {
+      countNeedingAttention: jest.fn().mockResolvedValue(1),
       findNeedingAttention: jest
         .fn()
         .mockResolvedValue([{ id: "wager-1", status: "settling" }]),
@@ -131,7 +141,7 @@ describe("WagerReconcilerService metrics", () => {
         id: "wager-1",
         status: "failed",
         failureCategory: "retries_exhausted",
-        attempts: 8,
+        failureAttempts: 8,
         failureReason: "Gave up after repeated settlement failures",
       }),
     };
@@ -163,6 +173,7 @@ describe("WagerReconcilerService metrics", () => {
       isReleased: false,
     };
     const wagers = {
+      countNeedingAttention: jest.fn().mockResolvedValue(1),
       findNeedingAttention: jest
         .fn()
         .mockResolvedValue([{ id: "wager-2", status: "settling" }]),
@@ -170,7 +181,7 @@ describe("WagerReconcilerService metrics", () => {
         id: "wager-2",
         status: "failed",
         failureCategory: "insufficient_funds",
-        attempts: 1,
+        failureAttempts: 1,
         failureReason: "Settlement did not land after 8 attempts",
       }),
     };
@@ -199,21 +210,26 @@ describe("WagerReconcilerService metrics", () => {
       id: `wager-${i + 1}`,
       status: "settling",
     }));
+    const clock = jest.spyOn(Date, "now").mockReturnValue(0);
     const reconcile = jest
       .fn()
       .mockResolvedValueOnce({ id: "wager-1", status: "settled" })
       .mockResolvedValueOnce({ id: "wager-2", status: "settled" })
       .mockRejectedValueOnce(new Error("boom"))
       .mockResolvedValueOnce({ id: "wager-4", status: "settled" })
-      .mockRejectedValueOnce(new Error("boom"));
+      .mockImplementationOnce(async () => {
+        clock.mockReturnValue(1000);
+        throw new Error("boom");
+      });
     const wagers = {
+      countNeedingAttention: jest.fn().mockResolvedValue(12),
       findNeedingAttention: jest.fn().mockResolvedValue(rows),
       reconcile,
     };
     const reconciler = new WagerReconcilerService(
       wagers as never,
       { createQueryRunner: () => runner } as never,
-      options,
+      { ...options, reconcile: { concurrency: 1, timeBudgetSeconds: 1 } },
     );
 
     await reconciler.sweep();
@@ -221,6 +237,8 @@ describe("WagerReconcilerService metrics", () => {
     expect(observations).toHaveBeenCalledWith({
       outcome: "success",
       durationSeconds: expect.any(Number),
+      backlog: 12,
+      selected: rows.length,
       attempted: 5,
       failed: 2,
       deferred: 5,

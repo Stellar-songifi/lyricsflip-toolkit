@@ -56,6 +56,8 @@ async function runMigrations(schema: string, migrations: MigrationClass[]) {
     type: 'postgres',
     url: DATABASE_URL,
     schema,
+    // Raw SQL and TypeORM-generated DDL must target the same fixture schema.
+    extra: { options: `-c search_path=${schema}` },
     migrations,
     synchronize: false,
     logging: false,
@@ -69,7 +71,8 @@ async function runMigrations(schema: string, migrations: MigrationClass[]) {
 }
 
 async function snapshot(schema: string) {
-  const client = new Client({ connectionString: DATABASE_URL });
+  // Let pg_get_constraintdef render local enum types without random schema prefixes.
+  const client = new Client({ connectionString: DATABASE_URL, options: `-c search_path=${schema}` });
   await client.connect();
   try {
     const constraints = await client.query(
