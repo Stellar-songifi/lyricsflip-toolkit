@@ -88,6 +88,8 @@ export const PvpEscrowError = {
   Paused: 17,
   TokenNotAllowed: 20,
   TooManyTokens: 21,
+  /// `open_pot` when the ledger sequence plus timeout exceeds `u32::MAX`.
+  DeadlineOverflow: 22,
 } as const;
 
 const STATUSES: OnChainPotStatus[] = ['open', 'staked', 'resolved', 'refunded'];

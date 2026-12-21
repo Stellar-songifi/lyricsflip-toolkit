@@ -154,6 +154,8 @@ pub enum Error {
     TokenNotAllowed = 20,
     /// `allow_token` when the allowlist already holds `MAX_ALLOWED_TOKENS`.
     TooManyTokens = 21,
+    /// `open_pot` when `current ledger + timeout_ledgers` exceeds `u32::MAX`.
+    DeadlineOverflow = 22,
 }
 
 /// Published by `open_pot`.
@@ -469,6 +471,13 @@ impl PvpEscrow {
         if !(MIN_TIMEOUT_LEDGERS..=MAX_TIMEOUT_LEDGERS).contains(&timeout_ledgers) {
             return Err(Error::InvalidTimeout);
         }
+        // A valid timeout can still have no representable deadline near the
+        // ledger sequence boundary. Refuse before storing or publishing.
+        let deadline_ledger = env
+            .ledger()
+            .sequence()
+            .checked_add(timeout_ledgers)
+            .ok_or(Error::DeadlineOverflow)?;
 
         if stake_amount <= 0 || stake_amount > MAX_STAKE_AMOUNT {
             return Err(Error::InvalidStakeAmount);
@@ -496,7 +505,7 @@ impl PvpEscrow {
             player_a_staked: false,
             player_b_staked: false,
             status: PotStatus::Open,
-            deadline_ledger: env.ledger().sequence() + timeout_ledgers,
+            deadline_ledger,
         };
         let (fee_bps, fee_recipient) = Self::fee(&env);
         let terms = PotTerms {
@@ -809,6 +818,13 @@ impl PvpEscrow {
             .ok_or(Error::NotInitialized)
     }
 
+    /// True when the ledger sequence can represent the full TTL window.
+    /// Near `u32::MAX` the host refuses an extending TTL that would overflow,
+    /// so extensions are skipped rather than aborting the call.
+    fn ttl_fits(env: &Env) -> bool {
+        env.ledger().sequence().checked_add(TTL_EXTEND_TO).is_some()
+    }
+
     fn load_pot(env: &Env, session_id: &BytesN<16>) -> Result<Pot, Error> {
         Self::extend_instance(env);
         let key = DataKey::Pot(session_id.clone());
@@ -817,18 +833,22 @@ impl PvpEscrow {
             .persistent()
             .get(&key)
             .ok_or(Error::PotNotFound)?;
-        env.storage()
-            .persistent()
-            .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        if Self::ttl_fits(env) {
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        }
         Ok(pot)
     }
 
     fn save_pot(env: &Env, session_id: &BytesN<16>, pot: &Pot) {
         let key = DataKey::Pot(session_id.clone());
         env.storage().persistent().set(&key, pot);
-        env.storage()
-            .persistent()
-            .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        if Self::ttl_fits(env) {
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        }
     }
 
     fn save_pot_terms(env: &Env, session_id: &BytesN<16>, terms: &PotTerms) {
@@ -858,9 +878,11 @@ impl PvpEscrow {
     }
 
     fn extend_instance(env: &Env) {
-        env.storage()
-            .instance()
-            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+        if Self::ttl_fits(env) {
+            env.storage()
+                .instance()
+                .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+        }
     }
 }
 

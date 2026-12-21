@@ -24,7 +24,43 @@ struct Setup<'a> {
 impl Setup<'_> {
     /// A deployed escrow with two funded players and every auth mocked.
     fn new() -> Self {
+        Self::new_with(|_| {})
+    }
+
+    /// A deployment at `sequence` with small TTL windows so entries can exist
+    /// near the `u32` ledger boundary. Uses a placeholder token address because
+    /// `open_pot` never calls the token contract, and the asset contract itself
+    /// extends TTL with its own fixed window that cannot fit near `u32::MAX`.
+    fn new_at_ledger(sequence: u32) -> Self {
         let env = Env::default();
+        env.ledger().set_min_temp_entry_ttl(1);
+        env.ledger().set_min_persistent_entry_ttl(1);
+        env.ledger().set_max_entry_ttl(2);
+        env.ledger().set_sequence_number(sequence);
+        env.mock_all_auths();
+
+        let admin = Address::generate(&env);
+        let resolver = Address::generate(&env);
+        let player_a = Address::generate(&env);
+        let player_b = Address::generate(&env);
+        let token_address = Address::generate(&env);
+        let contract_id = env.register(PvpEscrow, (&admin, &resolver, &token_address));
+
+        Setup {
+            token: token::Client::new(&env, &token_address),
+            escrow: PvpEscrowClient::new(&env, &contract_id),
+            session_id: BytesN::from_array(&env, &[7u8; 16]),
+            env,
+            admin,
+            resolver,
+            player_a,
+            player_b,
+        }
+    }
+
+    fn new_with(configure: impl FnOnce(&Env)) -> Self {
+        let env = Env::default();
+        configure(&env);
         env.mock_all_auths();
 
         let admin = Address::generate(&env);
@@ -361,6 +397,38 @@ fn a_session_cannot_be_reused() {
         ),
         Err(Ok(Error::PotAlreadyExists))
     );
+}
+
+#[test]
+fn the_largest_representable_deadline_opens_successfully() {
+    let s = Setup::new_at_ledger(u32::MAX - TIMEOUT);
+
+    s.open();
+
+    let pot = s.escrow.get_pot(&s.session_id);
+    assert_eq!(pot.deadline_ledger, u32::MAX);
+    assert_eq!(pot.status, PotStatus::Open);
+}
+
+#[test]
+fn a_deadline_beyond_u32_is_refused_without_storing_a_pot() {
+    let s = Setup::new_at_ledger(u32::MAX - TIMEOUT + 1);
+
+    assert_eq!(
+        s.escrow.try_open_pot(
+            &s.session_id,
+            &s.player_a,
+            &s.player_b,
+            &s.token.address,
+            &STAKE,
+            &TIMEOUT
+        ),
+        Err(Ok(Error::DeadlineOverflow))
+    );
+    assert!(matches!(
+        s.escrow.try_get_pot(&s.session_id),
+        Err(Ok(Error::PotNotFound))
+    ));
 }
 
 #[test]
