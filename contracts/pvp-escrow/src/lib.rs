@@ -568,12 +568,7 @@ impl PvpEscrow {
         // Floor division: any remainder goes to the winner, so payout + fee is
         // exactly pot_total and nothing is left in the contract.
         let fee = match fee_recipient {
-            Some(_) if fee_bps > 0 => {
-                pot_total
-                    .checked_mul(fee_bps as i128)
-                    .ok_or(Error::InvalidStakeAmount)?
-                    / BPS_DENOMINATOR
-            }
+            Some(_) if fee_bps > 0 => Self::fee_on(pot_total, fee_bps)?,
             _ => 0,
         };
         let payout = pot_total - fee;
@@ -747,6 +742,21 @@ impl PvpEscrow {
             .ok_or(Error::NotInitialized)?;
         resolver.require_auth();
         Ok(())
+    }
+
+    /// `floor(amount * fee_bps / BPS_DENOMINATOR)` using quotient and remainder,
+    /// so the intermediate product never exceeds `i128` even when the pot is
+    /// near `MAX_STAKE_AMOUNT`.
+    fn fee_on(amount: i128, fee_bps: u32) -> Result<i128, Error> {
+        let bps = fee_bps as i128;
+        let quotient = amount / BPS_DENOMINATOR;
+        let remainder = amount % BPS_DENOMINATOR;
+        let whole = quotient.checked_mul(bps).ok_or(Error::InvalidStakeAmount)?;
+        let part = remainder
+            .checked_mul(bps)
+            .ok_or(Error::InvalidStakeAmount)?
+            / BPS_DENOMINATOR;
+        whole.checked_add(part).ok_or(Error::InvalidStakeAmount)
     }
 
     /// The configured fee, `(0, None)` unless `set_fee` turned it on.

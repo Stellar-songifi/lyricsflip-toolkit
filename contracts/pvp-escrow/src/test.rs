@@ -1,8 +1,10 @@
 #![cfg(test)]
 
 use super::*;
+use num_bigint::BigInt;
 use soroban_sdk::testutils::{Address as _, Ledger as _};
 use soroban_sdk::vec;
+use std::string::ToString;
 
 const STAKE: i128 = 500;
 const START_BALANCE: i128 = 1_000;
@@ -1162,6 +1164,70 @@ fn an_odd_fee_rounds_down_and_the_winner_gets_the_remainder() {
         s.token.balance(&s.player_b) - (START_BALANCE - STAKE) + fee,
         pot_total
     );
+    assert_eq!(s.escrow_balance(), 0);
+}
+
+#[test]
+fn fee_vectors_match_an_arbitrary_precision_reference() {
+    let amounts = [
+        1i128,
+        9_999,
+        10_000,
+        10_001,
+        123_456_789,
+        MAX_STAKE_AMOUNT * 2,
+        i128::MAX,
+    ];
+    for amount in amounts {
+        for fee_bps in [0u32, 1, 250, 333, 999, MAX_FEE_BPS] {
+            let fee = PvpEscrow::fee_on(amount, fee_bps).unwrap();
+            let reference =
+                (BigInt::from(amount) * BigInt::from(fee_bps)) / BigInt::from(BPS_DENOMINATOR);
+            let expected: i128 = reference.to_string().parse().unwrap();
+            assert_eq!(fee, expected, "amount {amount}, bps {fee_bps}");
+            let payout = amount - fee;
+            assert_eq!(payout + fee, amount, "payout + fee must equal the pot");
+        }
+    }
+}
+
+#[test]
+fn maximum_stake_at_maximum_fee_pays_the_exact_floor_fee() {
+    let s = Setup::new();
+    let minter = token::StellarAssetClient::new(&s.env, &s.token.address);
+    let player_a = s
+        .env
+        .register(PvpEscrow, (&s.admin, &s.resolver, &s.token.address));
+    let player_b = s
+        .env
+        .register(PvpEscrow, (&s.admin, &s.resolver, &s.token.address));
+    let treasury = s
+        .env
+        .register(PvpEscrow, (&s.admin, &s.resolver, &s.token.address));
+    minter.mint(&player_a, &MAX_STAKE_AMOUNT);
+    minter.mint(&player_b, &MAX_STAKE_AMOUNT);
+    s.escrow.set_fee(&MAX_FEE_BPS, &Some(treasury.clone()));
+    s.escrow.open_pot(
+        &s.session_id,
+        &player_a,
+        &player_b,
+        &s.token.address,
+        &MAX_STAKE_AMOUNT,
+        &TIMEOUT,
+    );
+    s.escrow.stake(&s.session_id, &player_a);
+    s.escrow.stake(&s.session_id, &player_b);
+
+    s.escrow.resolve(&s.session_id, &player_a);
+
+    let pot_total = MAX_STAKE_AMOUNT * 2;
+    let reference =
+        (BigInt::from(pot_total) * BigInt::from(MAX_FEE_BPS)) / BigInt::from(BPS_DENOMINATOR);
+    let expected_fee: i128 = reference.to_string().parse().unwrap();
+    let payout = s.token.balance(&player_a);
+    assert_eq!(s.token.balance(&treasury), expected_fee);
+    assert_eq!(payout, pot_total - expected_fee);
+    assert_eq!(payout + s.token.balance(&treasury), pot_total);
     assert_eq!(s.escrow_balance(), 0);
 }
 
