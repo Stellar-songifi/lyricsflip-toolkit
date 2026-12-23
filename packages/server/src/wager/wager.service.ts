@@ -970,7 +970,7 @@ export class WagerService {
         this.logger.log(
           `Wager ${wager.id}: settlement ${wager.settlementTxHash} already landed; waiting for the pot`,
         );
-        return this.recordAttempt(wager);
+        return (await this.recordAttempt(wager)).wager;
       }
     }
 
@@ -982,21 +982,37 @@ export class WagerService {
       return this.fail(wager, `Settlement did not land after ${attempts} attempts`);
     }
     const recorded = await this.recordAttempt(wager, attempts);
-    if (mode === 'record' || recorded.status !== WagerStatus.SETTLING) return recorded;
-    return this.submitSettlement(recorded, 'observe');
+    if (
+      !recorded.claimed ||
+      mode === 'record' ||
+      recorded.wager.status !== WagerStatus.SETTLING
+    ) {
+      return recorded.wager;
+    }
+    return this.submitSettlement(recorded.wager, 'observe');
   }
 
   /**
    * Records one reconcile attempt and schedules the next one with exponential
-   * backoff and jitter. `reconcileAttempts` grows at most once per call.
+   * backoff and jitter. The write is claimed conditionally on the attempt count
+   * this worker loaded: when two checks race on the same attempt, only one
+   * advances the counter and schedules the retry. The loser reloads the row and
+   * `claimed` is false, so it must not submit a settlement of its own.
    */
-  private async recordAttempt(wager: Wager, attempts = wager.reconcileAttempts + 1): Promise<Wager> {
+  private async recordAttempt(
+    wager: Wager,
+    attempts = wager.reconcileAttempts + 1,
+  ): Promise<{ wager: Wager; claimed: boolean }> {
     const nextAttemptAt = this.nextAttemptAt(attempts);
-    await this.wagers.update(
-      { id: wager.id, status: WagerStatus.SETTLING },
+    const result = await this.wagers.update(
+      {
+        id: wager.id,
+        status: WagerStatus.SETTLING,
+        reconcileAttempts: wager.reconcileAttempts,
+      },
       { reconcileAttempts: attempts, nextAttemptAt },
     );
-    return this.findById(wager.id);
+    return { wager: await this.findById(wager.id), claimed: Boolean(result.affected) };
   }
 
   /**

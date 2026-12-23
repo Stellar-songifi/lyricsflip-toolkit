@@ -194,6 +194,70 @@ describe('settlement', () => {
       expect(settling.reconcileAttempts).toBe(1);
       expect((await h.wagers.reconcile(wager.id)).status).toBe(WagerStatus.WON);
     });
+
+    it('produces one schedule and one follow-up submission when two checks race (#360)', async () => {
+      const { wager, alice } = await stakedWager();
+      h.gateway.inject('resolve', 'drop');
+      await h.wagers.settle(wager.id, { winnerId: alice.id });
+      h.gateway.reset();
+      // The winner's retry doesn't land either, so both workers stay settling.
+      h.gateway.inject('resolve', 'drop');
+
+      const results = await Promise.all([
+        h.wagers.reconcile(wager.id),
+        h.wagers.reconcile(wager.id),
+      ]);
+
+      expect(h.gateway.calls.filter((c) => c === 'resolve')).toHaveLength(1);
+      expect(results.map((w) => w.status)).toEqual([WagerStatus.SETTLING, WagerStatus.SETTLING]);
+      const current = await h.wagers.findById(wager.id);
+      expect(current.reconcileAttempts).toBe(1);
+      expect(current.nextAttemptAt).not.toBeNull();
+    });
+
+    it('preserves a terminal state when a late worker finishes after another check (#360)', async () => {
+      const { wager, alice } = await stakedWager();
+      h.gateway.inject('resolve', 'drop');
+      await h.wagers.settle(wager.id, { winnerId: alice.id });
+      h.gateway.reset();
+
+      // The late worker loads the settling wager and reads the pot before
+      // another worker finishes the payout; hold its pot read until then.
+      const originalGetPot = h.gateway.getPot.bind(h.gateway);
+      let releaseLate!: () => void;
+      let markStarted!: () => void;
+      const lateMayContinue = new Promise<void>((resolve) => (releaseLate = resolve));
+      const lateStarted = new Promise<void>((resolve) => (markStarted = resolve));
+      let delayed = false;
+      h.gateway.getPot = async (potId: string) => {
+        const pot = await originalGetPot(potId);
+        if (!delayed) {
+          delayed = true;
+          markStarted();
+          await lateMayContinue;
+        }
+        return pot;
+      };
+
+      try {
+        const late = h.wagers.reconcile(wager.id);
+        await lateStarted;
+        const winner = await h.wagers.reconcile(wager.id);
+        expect(winner.status).toBe(WagerStatus.WON);
+
+        releaseLate();
+        const settledLate = await late;
+        expect(settledLate.status).toBe(WagerStatus.WON);
+      } finally {
+        h.gateway.getPot = originalGetPot;
+      }
+
+      expect(h.gateway.calls.filter((c) => c === 'resolve')).toHaveLength(1);
+      expect(h.events.filter((e) => e.type === 'wager.won' && e.wager.id === wager.id)).toHaveLength(1);
+      const current = await h.wagers.findById(wager.id);
+      expect(current.status).toBe(WagerStatus.WON);
+      expect(current.reconcileAttempts).toBe(1);
+    });
   });
 
   describe('aborting', () => {
