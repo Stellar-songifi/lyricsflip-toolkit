@@ -24,6 +24,8 @@ const SIMULATION_SOURCE = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 export type SubmissionStatus = 'confirmed' | 'pending' | 'failed';
 
 export interface Submission {
+  /** Confirmation was stopped locally. The transaction may still land. */
+  cancelled?: boolean;
   status: SubmissionStatus;
   hash: string;
   ledger?: number;
@@ -43,6 +45,8 @@ export interface Submission {
 }
 
 export interface SubmitOptions {
+  /** Stop confirmation polling without cancelling the transaction. */
+  signal?: AbortSignal;
   /**
    * A pvp-escrow contract id: decode its events into {@link Submission.events}.
    * Costs no extra RPC request.
@@ -74,7 +78,16 @@ export interface Logger {
   warn(message: string): void;
 }
 
+interface HealthEvent {
+  /** Zero-based endpoint index, keeping URL credentials out of telemetry. */
+  endpoint: number;
+  elapsedMs: number;
+}
+
 export interface SorobanRpcOptions {
+  onEndpointSwitch?: (event: { from: number; to: number; elapsedMs: number }) => void;
+  onEndpointCooldown?: (event: HealthEvent) => void;
+  onEndpointRecovery?: (event: HealthEvent) => void;
   /**
    * One Soroban RPC endpoint, or several in order of preference. A request that
    * fails at the network level (timeout, connection refused, HTTP 5xx, 408 or
@@ -161,7 +174,12 @@ export class SorobanRpc {
   /** Transactions built here with a fallback fee. */
   private readonly feeFallbacks = new WeakMap<Transaction | FeeBumpTransaction, FeeFallback>();
 
+  private readonly observers: Pick<SorobanRpcOptions,
+    'onEndpointSwitch' | 'onEndpointCooldown' | 'onEndpointRecovery'>;
+
   constructor(options: SorobanRpcOptions) {
+    const { onEndpointSwitch, onEndpointCooldown, onEndpointRecovery } = options;
+    this.observers = { onEndpointSwitch, onEndpointCooldown, onEndpointRecovery };
     const urls = typeof options.rpcUrl === 'string' ? [options.rpcUrl] : options.rpcUrl;
     if (urls.length === 0) throw new Error('rpcUrl needs at least one endpoint');
     this.httpTimeoutMs = options.httpTimeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
@@ -211,14 +229,27 @@ export class SorobanRpc {
     onEndpointFailure?: () => void,
   ): Promise<T> {
     let lastError: unknown;
+    const started = Date.now();
+    let previous: number | undefined;
     for (const endpoint of this.byHealth()) {
+      const index = this.endpoints.indexOf(endpoint);
+      const elapsed = () => Date.now() - started;
+      if (previous !== undefined) {
+        const from = previous;
+        observe(() => this.observers.onEndpointSwitch?.({ from, to: index, elapsedMs: elapsed() }));
+      }
       try {
         const result = await request(endpoint.server);
-        endpoint.downUntil = 0;
+        if (endpoint.downUntil) {
+          endpoint.downUntil = 0;
+          observe(() => this.observers.onEndpointRecovery?.({ endpoint: index, elapsedMs: elapsed() }));
+        }
         return result;
       } catch (err) {
         if (!isEndpointFailure(err)) throw err;
         endpoint.downUntil = Date.now() + this.endpointCooldownMs;
+        previous = index;
+        observe(() => this.observers.onEndpointCooldown?.({ endpoint: index, elapsedMs: elapsed() }));
         lastError = err;
         onEndpointFailure?.();
       }
@@ -465,6 +496,15 @@ export class SorobanRpc {
   async waitFor(hash: string, args: SubmitArgs = {}): Promise<Submission> {
     const options = submitOptions(args);
     const attempts = options.pollAttempts ?? this.pollAttempts;
+    const { signal } = options;
+    if (signal) {
+      for (let i = 0; i < attempts && !signal.aborted; i++) {
+        const result = await this.lookup(hash, options);
+        if (result.status !== 'pending') return result;
+        if (i + 1 < attempts && !signal.aborted) await pausePolling(signal);
+      }
+      return signal.aborted ? { status: 'pending', hash, cancelled: true } : { status: 'pending', hash };
+    }
     try {
       // Poll each endpoint in turn: a node that times out mid-poll must not
       // stop the next one from confirming the same hash.
@@ -675,4 +715,24 @@ function message(err: unknown): string {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function observe(notify: () => void): void {
+  try {
+    notify();
+  } catch {
+    // Telemetry must never cause a transaction to be retried.
+  }
+}
+
+function pausePolling(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(finish, 1000);
+    function finish() {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    }
+    signal.addEventListener('abort', finish, { once: true });
+  });
 }

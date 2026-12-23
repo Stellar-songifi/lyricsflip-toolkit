@@ -152,7 +152,15 @@ describe('SorobanRpc failover (#88)', () => {
       .spyOn(stellarRpc.Server.prototype, 'pollTransaction')
       .mockResolvedValue({ status: 'NOT_FOUND' } as never);
 
-    await expect(rpc.submit(signed())).resolves.toMatchObject({ status: 'pending' });
+    const tx = signed();
+    const hash = Buffer.from(tx.hash()).toString('hex');
+    await expect(rpc.submit(tx)).resolves.toMatchObject({ status: 'pending', hash });
+    const restarted = client([rejecting.url]);
+    const lookup = jest.spyOn(stellarRpc.Server.prototype, 'getTransaction')
+      .mockResolvedValue({ status: 'SUCCESS', ledger: 7 } as never);
+    await expect(restarted.lookup(hash)).resolves.toMatchObject({ status: 'confirmed', hash });
+    expect(lookup).toHaveBeenCalledWith(hash);
+    expect(rejecting.calls.filter((method) => method === 'sendTransaction')).toHaveLength(1);
   });
 
   it('is pending, not failed, when every endpoint is down', async () => {
@@ -162,5 +170,41 @@ describe('SorobanRpc failover (#88)', () => {
 
   it('refuses an empty endpoint list', () => {
     expect(() => client([])).toThrow(/at least one/);
+  });
+});
+
+describe('RPC observations and cancellation', () => {
+  it('reports cooldown, switch and recovery without leaking URLs', async () => {
+    const events: string[] = [];
+    const rpc = new SorobanRpc({
+      rpcUrl: ['https://a.example', 'https://b.example'],
+      networkPassphrase: Networks.TESTNET,
+      endpointCooldownMs: 0,
+      onEndpointCooldown: ({ endpoint }) => events.push('down ' + endpoint),
+      onEndpointSwitch: ({ from, to }) => events.push(from + ' to ' + to),
+      onEndpointRecovery: ({ endpoint }) => {
+        events.push('up ' + endpoint);
+        throw new Error('observer failure');
+      },
+    });
+    const request = jest.fn().mockRejectedValueOnce(new TypeError('network')).mockResolvedValue(1);
+    await rpc.withFailover(request);
+    await expect(rpc.withFailover(request)).resolves.toBe(1);
+    expect(events).toEqual(['down 0', '0 to 1', 'up 0']);
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it('stops confirmation and allows a later lookup of the same hash', async () => {
+    const rpc = new SorobanRpc({ rpcUrl: DEAD, networkPassphrase: Networks.TESTNET });
+    const controller = new AbortController();
+    const lookup = jest.spyOn(rpc, 'lookup').mockImplementationOnce(async (hash) => {
+      controller.abort();
+      return { hash, status: 'pending' };
+    }).mockResolvedValue({ hash: 'tx', status: 'confirmed' });
+    await expect(rpc.waitFor('tx', { signal: controller.signal })).resolves.toEqual({
+      hash: 'tx', status: 'pending', cancelled: true,
+    });
+    expect(lookup).toHaveBeenCalledTimes(1);
+    await expect(rpc.lookup('tx')).resolves.toMatchObject({ status: 'confirmed' });
   });
 });
