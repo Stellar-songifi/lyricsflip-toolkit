@@ -182,6 +182,8 @@ npm install
 npm run build        # builds packages/sdk and packages/server first; the apps import their dist
 ```
 
+The default branch is `main`. Branch off it for each change.
+
 ### Contracts
 
 ```bash
