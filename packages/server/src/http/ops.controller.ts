@@ -43,7 +43,13 @@ export class OpsController {
   @ApiOperation({ summary: 'Failed wagers, with their failure reason and pot state' })
   @ApiOkResponse({ type: FailedWagerDto, isArray: true })
   @Get('failed')
-  listFailed() {
+  listFailed(@Query('limit') limit?: string, @Query('cursor') cursor?: string) {
+    if (limit !== undefined || cursor !== undefined) {
+      return this.wagers.listFailedPage({
+        limit: limit === undefined ? undefined : Number(limit),
+        cursor,
+      });
+    }
     return this.wagers.listFailed();
   }
 
