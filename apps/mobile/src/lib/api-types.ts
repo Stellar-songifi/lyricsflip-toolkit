@@ -2262,20 +2262,34 @@ export interface operations {
     };
     OpsController_listFailed: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                cursor?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
+            /** @description An array without query parameters, or a page when limit or cursor is supplied. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["FailedWagerDto"][];
+                    "application/json": components["schemas"]["FailedWagerDto"][] | {
+                        items: components["schemas"]["FailedWagerDto"][];
+                        nextCursor: string | null;
+                    };
                 };
+            };
+            /** @description Invalid limit or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

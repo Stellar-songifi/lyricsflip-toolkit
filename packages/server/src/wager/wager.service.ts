@@ -517,23 +517,91 @@ export class WagerService {
 
   // --- operator actions (failed wagers) -----------------------------------
 
-  /** `failed` wagers, oldest first, each with its pot as it is now. */
+  private async mapWithConcurrency<T, R>(
+    items: readonly T[],
+    concurrency: number,
+    worker: (item: T) => Promise<R>,
+  ): Promise<R[]> {
+    const results: R[] = new Array(items.length);
+    let nextIndex = 0;
+    const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+      while (nextIndex < items.length) {
+        const current = nextIndex++;
+        results[current] = await worker(items[current]);
+      }
+    });
+    await Promise.all(workers);
+    return results;
+  }
+
+  /** `failed` wagers, oldest first, each with its pot as it is now (bounded RPC concurrency). */
   async listFailed(limit = MAX_PAGE_SIZE): Promise<FailedWager[]> {
     const failed = await this.wagers.find({
       where: { status: WagerStatus.FAILED },
       order: { updatedAt: 'ASC', id: 'ASC' },
       take: limit,
     });
-    return Promise.all(
-      failed.map(async (wager): Promise<FailedWager> => {
-        try {
-          return { wager, pot: await this.escrow.getPot(wager.id) };
-        } catch (err) {
-          this.logger.warn(`Could not read the pot of wager ${wager.id}: ${this.describeError(err)}`);
-          return { wager, pot: null, potError: 'The pot could not be read' };
-        }
-      }),
-    );
+    return this.mapWithConcurrency(failed, 5, async (wager): Promise<FailedWager> => {
+      try {
+        return { wager, pot: await this.escrow.getPot(wager.id) };
+      } catch (err) {
+        this.logger.warn(`Could not read the pot of wager ${wager.id}: ${this.describeError(err)}`);
+        return { wager, pot: null, potError: 'The pot could not be read' };
+      }
+    });
+  }
+
+  /** Cursor-paginated failed-wager queue, oldest first by `(updatedAt, id)`. */
+  async listFailedPage(query: { limit?: number; cursor?: string } = {}): Promise<{
+    items: FailedWager[];
+    nextCursor: string | null;
+  }> {
+    const limit = query.limit ?? MAX_PAGE_SIZE;
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE_SIZE) {
+      throw new BadRequestException(`limit must be between 1 and ${MAX_PAGE_SIZE}`);
+    }
+    let after: WagerCursor | null = null;
+    if (query.cursor) {
+      after = decodeCursor(query.cursor);
+      if (!after) throw new BadRequestException('Invalid cursor');
+    }
+
+    const builder = this.wagers
+      .createQueryBuilder('w')
+      .where('w.status = :status', { status: WagerStatus.FAILED });
+    if (after) {
+      builder.andWhere('(w.updatedAt, w.id) > (CAST(:createdAt AS timestamptz), CAST(:id AS uuid))', {
+        ...after,
+      });
+    }
+    const { entities, raw } = await builder
+      .addSelect(`to_char(w."updatedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`, 'cursor_ts')
+      .orderBy('w.updatedAt', 'ASC')
+      .addOrderBy('w.id', 'ASC')
+      .take(limit + 1)
+      .getRawAndEntities();
+
+    const hasMore = entities.length > limit;
+    const pageEntities = hasMore ? entities.slice(0, limit) : entities;
+    const items = await this.mapWithConcurrency(pageEntities, 5, async (wager): Promise<FailedWager> => {
+      try {
+        return { wager, pot: await this.escrow.getPot(wager.id) };
+      } catch (err) {
+        this.logger.warn(`Could not read the pot of wager ${wager.id}: ${this.describeError(err)}`);
+        return { wager, pot: null, potError: 'The pot could not be read' };
+      }
+    });
+
+    const lastIdx = pageEntities.length - 1;
+    const nextCursor =
+      hasMore && lastIdx >= 0
+        ? encodeCursor({
+            createdAt: raw[lastIdx].cursor_ts,
+            id: pageEntities[lastIdx].id,
+          })
+        : null;
+
+    return { items, nextCursor };
   }
 
   /**

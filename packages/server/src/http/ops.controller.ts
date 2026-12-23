@@ -21,6 +21,8 @@ import {
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiExtraModels,
+  ApiQuery,
   ApiParam,
   ApiTags,
 } from './swagger';
@@ -41,9 +43,34 @@ export class OpsController {
   constructor(private readonly wagers: WagerService) {}
 
   @ApiOperation({ summary: 'Failed wagers, with their failure reason and pot state' })
-  @ApiOkResponse({ type: FailedWagerDto, isArray: true })
+  @ApiExtraModels(FailedWagerDto)
+  @ApiQuery({ name: 'limit', required: false, type: Number, minimum: 1, maximum: 100 })
+  @ApiQuery({ name: 'cursor', required: false, type: String })
+  @ApiBadRequestResponse({ description: 'Invalid limit or cursor.' })
+  @ApiOkResponse({
+    description: 'An array without query parameters, or a page when limit or cursor is supplied.',
+    schema: {
+      oneOf: [
+        { type: 'array', items: { $ref: '#/components/schemas/FailedWagerDto' } },
+        {
+          type: 'object',
+          required: ['items', 'nextCursor'],
+          properties: {
+            items: { type: 'array', items: { $ref: '#/components/schemas/FailedWagerDto' } },
+            nextCursor: { type: 'string', nullable: true },
+          },
+        },
+      ],
+    },
+  })
   @Get('failed')
-  listFailed() {
+  listFailed(@Query('limit') limit?: string, @Query('cursor') cursor?: string) {
+    if (limit !== undefined || cursor !== undefined) {
+      return this.wagers.listFailedPage({
+        limit: limit === undefined ? undefined : Number(limit),
+        cursor,
+      });
+    }
     return this.wagers.listFailed();
   }
 

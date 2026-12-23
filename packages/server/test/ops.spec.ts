@@ -57,6 +57,37 @@ describe('operator tooling for failed wagers (#57)', () => {
     expect(entry.pot).toMatchObject({ status: 'staked', playerAStaked: true, playerBStaked: true });
   });
 
+  it('pages failed wagers in order and limits concurrent pot reads', async () => {
+    for (let i = 0; i < 7; i++) await failedPayout();
+    const expected = (await h.wagers.listFailed()).map(({ wager }) => wager.id);
+    const read = h.gateway.getPot.bind(h.gateway);
+    let active = 0;
+    let peak = 0;
+    const spy = jest.spyOn(h.gateway, 'getPot').mockImplementation(async (id) => {
+      peak = Math.max(peak, ++active);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return await read(id);
+      } finally {
+        active--;
+      }
+    });
+    const page = (cursor?: string) =>
+      request(server).get('/ops/wagers/failed').set('x-operator', 'olive').query({ limit: 6, cursor });
+    try {
+      const first = (await page().expect(200)).body;
+      expect(first.items).toHaveLength(6);
+      expect(first.nextCursor).toEqual(expect.any(String));
+      expect(peak).toBe(5);
+      const second = (await page(first.nextCursor).expect(200)).body;
+      expect(second.nextCursor).toBeNull();
+      expect([...first.items, ...second.items].map(({ wager }) => wager.id)).toEqual(expected);
+      await page('invalid').expect(400);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('retries the recorded settlement and audits who, what and why', async () => {
     const { wager } = await failedPayout();
 

@@ -41,6 +41,7 @@ export const ApiBadRequestResponse = decorator('ApiBadRequestResponse');
 export const ApiUnauthorizedResponse = decorator('ApiUnauthorizedResponse');
 export const ApiConflictResponse = decorator('ApiConflictResponse');
 export const ApiParam = decorator('ApiParam');
+export const ApiExtraModels = decorator('ApiExtraModels');
 export const ApiQuery = decorator('ApiQuery');
 export const ApiProperty = decorator('ApiProperty');
 export const ApiPropertyOptional = decorator('ApiPropertyOptional');

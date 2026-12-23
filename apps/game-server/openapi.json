@@ -2380,20 +2380,65 @@
     "/ops/wagers/failed": {
       "get": {
         "operationId": "OpsController_listFailed",
-        "parameters": [],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "number"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/FailedWagerDto"
-                  },
-                  "type": "array"
+                  "oneOf": [
+                    {
+                      "items": {
+                        "$ref": "#/components/schemas/FailedWagerDto"
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "properties": {
+                        "items": {
+                          "items": {
+                            "$ref": "#/components/schemas/FailedWagerDto"
+                          },
+                          "type": "array"
+                        },
+                        "nextCursor": {
+                          "nullable": true,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "items",
+                        "nextCursor"
+                      ],
+                      "type": "object"
+                    }
+                  ]
                 }
               }
             },
-            "description": ""
+            "description": "An array without query parameters, or a page when limit or cursor is supplied."
+          },
+          "400": {
+            "description": "Invalid limit or cursor."
           }
         },
         "security": [
