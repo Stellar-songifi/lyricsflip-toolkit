@@ -90,7 +90,7 @@ contract's limits) throw at boot.
 | `abort(wagerId, reason)` | Refunds whatever was staked, or cancels an unaccepted wager |
 | `reconcile(wagerId)` | Moves a wager to its true state by reading the pot. The sweeper calls this. |
 | `buildClaimRefundTransaction(wagerId, playerId)` / `submitClaimRefund(wagerId, playerId, signedXdr \| null)` | After the pot deadline, a player takes their stake back |
-| `listFailed()`, `retrySettlement`, `forceRefund`, `markResolvedManually`, `auditTrail` | Operator tooling, see below |
+| `listFailed()`, `retrySettlement`, `forceRefund`, `markResolvedManually`, `auditTrail(wagerId, { limit?, cursor? })` | Operator tooling, see below; `auditTrail` returns `{ items, nextCursor }`, oldest first |
 | `findById`, `findByMatchId`, `getForPlayer` | Reads |
 | `listForPlayer(playerId, { status?, matchId?, limit?, cursor? })` | `{ items, nextCursor }`, newest first |
 
@@ -145,7 +145,7 @@ authorizeOperator: (req) => verifyStaffSession(req), // operator id, or null = 4
 | `POST /ops/wagers/:id/retry-settlement` `{ reason }` | `pvp-ops retry <id> --reason …` | Back to `settling` with the recorded intent, then reconciles |
 | `POST /ops/wagers/:id/force-refund` `{ reason }` | `pvp-ops refund <id> --reason …` | Drops the intent and refunds the stakes in the pot |
 | `POST /ops/wagers/:id/mark-resolved` `{ txHash, reason }` | `pvp-ops resolve <id> <txHash> --reason …` | Closes a wager whose pot you already settled by hand |
-| `GET /ops/wagers/:id/audit` | `pvp-ops audit <id>` | Every action taken on the wager |
+| `GET /ops/wagers/:id/audit` | `pvp-ops audit <id> [--limit N] [--cursor C]` | The actions taken on the wager, oldest first, [paged](#audit-history) |
 
 ```bash
 export PVP_OPS_URL=https://api.example.com PVP_OPS_TOKEN=<operator token>
@@ -161,6 +161,15 @@ Limits: the contract's `get_pot` doesn't name the winner, so in stellar mode che
 resolved pot paid before `mark-resolved`. A `txHash` the RPC node no longer remembers is accepted and
 recorded with `txVerified: false`. A wager whose pot never opened has nothing to act on and stays
 `failed`.
+
+### Audit history
+
+`GET /ops/wagers/:id/audit?limit=50&cursor=…` returns `{ items, nextCursor }`. `limit` is 1–100
+(default 50). Items are ordered oldest first by `(createdAt, id)`, so actions recorded at the same
+time still come back in a repeatable order. Pass `nextCursor` back as `cursor` to continue right
+after the final action of the previous page; `nextCursor` is `null` when the history is exhausted.
+The `pvp-ops audit <id>` command accepts `--limit <1-100>` and `--cursor <cursor>` for the same
+continuation. `WagerService.auditTrail` has the same shape and options.
 
 ## Rotating the resolver key
 

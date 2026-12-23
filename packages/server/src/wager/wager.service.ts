@@ -99,6 +99,24 @@ export interface WagerPage {
 export const DEFAULT_PAGE_SIZE = 50;
 export const MAX_PAGE_SIZE = 100;
 
+/** Filters and paging for {@link WagerService.auditTrail}. */
+export interface AuditTrailQuery {
+  /** Page size, 1–100. Default 50. */
+  limit?: number;
+  /** `nextCursor` from the previous page. */
+  cursor?: string;
+}
+
+export interface AuditTrailPage {
+  /** Oldest first, ordered by `(createdAt, id)`. */
+  items: WagerAudit[];
+  /** Pass as `cursor` to get the next page; `null` on the last one. */
+  nextCursor: string | null;
+}
+
+export const DEFAULT_AUDIT_PAGE_SIZE = 50;
+export const MAX_AUDIT_PAGE_SIZE = 100;
+
 /** A `failed` wager and what its pot says right now. */
 export interface FailedWager {
   wager: Wager;
@@ -518,9 +536,49 @@ export class WagerService {
     );
   }
 
-  /** The operator actions taken on a wager, oldest first. */
-  auditTrail(wagerId: string): Promise<WagerAudit[]> {
-    return this.audit.find({ where: { wagerId }, order: { createdAt: 'ASC' } });
+  /**
+   * One page of the operator actions taken on a wager, oldest first, ordered
+   * by `(createdAt, id)`. The cursor is the last row's `(createdAt, id)`, so
+   * actions recorded at the same time still have a stable, repeatable order.
+   */
+  async auditTrail(wagerId: string, query: AuditTrailQuery = {}): Promise<AuditTrailPage> {
+    const limit = query.limit ?? DEFAULT_AUDIT_PAGE_SIZE;
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_AUDIT_PAGE_SIZE) {
+      throw new BadRequestException(`limit must be between 1 and ${MAX_AUDIT_PAGE_SIZE}`);
+    }
+    let after: WagerCursor | null = null;
+    if (query.cursor) {
+      after = decodeCursor(query.cursor);
+      if (!after) throw new BadRequestException('Invalid cursor');
+    }
+
+    const builder = this.audit
+      .createQueryBuilder('a')
+      .where('a.wagerId = :wagerId', { wagerId });
+    if (after) {
+      builder.andWhere('(a.createdAt, a.id) > (CAST(:createdAt AS timestamptz), CAST(:id AS uuid))', {
+        ...after,
+      });
+    }
+    // Carry Postgres's microseconds as text: a `Date` would drop them and
+    // could skip or repeat rows at a page boundary.
+    const { entities, raw } = await builder
+      .addSelect(
+        `to_char(a."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+        'cursor_created_at',
+      )
+      .orderBy('a.createdAt', 'ASC')
+      .addOrderBy('a.id', 'ASC')
+      .limit(limit + 1)
+      .getRawAndEntities();
+
+    const items = entities.slice(0, limit);
+    const last = items[items.length - 1];
+    const nextCursor =
+      entities.length > limit
+        ? encodeCursor({ createdAt: raw[limit - 1].cursor_created_at, id: last.id })
+        : null;
+    return { items, nextCursor };
   }
 
   /**

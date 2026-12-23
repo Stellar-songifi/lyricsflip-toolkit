@@ -139,6 +139,15 @@ export class WagerAuditDto {
   createdAt: Date;
 }
 
+/** One page of `GET /ops/wagers/:id/audit`. */
+export class WagerAuditPageDto {
+  @ApiProperty({ type: WagerAuditDto, isArray: true, description: 'Oldest first, ordered by (createdAt, id).' })
+  items: WagerAuditDto[];
+
+  @ApiProperty({ nullable: true, type: String, description: 'Pass as `cursor` for the next page.' })
+  nextCursor: string | null;
+}
+
 /** A stake transaction for the player's wallet to sign. */
 export class UnsignedStakeDto {
   @ApiProperty({ description: 'Base64 transaction envelope XDR.' })

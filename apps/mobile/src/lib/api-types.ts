@@ -540,7 +540,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The operator actions taken on a wager */
+        /** The operator actions taken on a wager, oldest first, ordered by (createdAt, id) */
         get: operations["OpsController_audit"];
         put?: never;
         post?: never;
@@ -1260,6 +1260,12 @@ export interface components {
             reason: string;
             /** Format: uuid */
             wagerId: string;
+        };
+        WagerAuditPageDto: {
+            /** @description Oldest first, ordered by (createdAt, id). */
+            items: components["schemas"]["WagerAuditDto"][];
+            /** @description Pass as `cursor` for the next page. */
+            nextCursor: string | null;
         };
         WagerDto: {
             /** Format: date-time */
@@ -2275,7 +2281,11 @@ export interface operations {
     };
     OpsController_audit: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                /** @description `nextCursor` from the previous page. */
+                cursor?: string;
+            };
             header?: never;
             path: {
                 id: string;
@@ -2289,8 +2299,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WagerAuditDto"][];
+                    "application/json": components["schemas"]["WagerAuditPageDto"];
                 };
+            };
+            /** @description Invalid limit or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

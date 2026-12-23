@@ -6,7 +6,7 @@
 
 export const USAGE = `Usage:
   pvp-ops list
-  pvp-ops audit <wagerId>
+  pvp-ops audit <wagerId> [--limit <1-100>] [--cursor <cursor>]
   pvp-ops retry <wagerId> --reason <text>
   pvp-ops refund <wagerId> --reason <text>
   pvp-ops resolve <wagerId> <txHash> --reason <text>
@@ -24,9 +24,17 @@ export interface OpsRequest {
 /** The request a command line stands for; throws `Error(USAGE)` if it is incomplete. */
 export function parseCommand(argv: string[]): OpsRequest {
   const args = [...argv];
-  let reason: string | undefined;
-  const flag = args.indexOf('--reason');
-  if (flag !== -1) reason = args.splice(flag, 2)[1];
+  const takeFlag = (name: string): string | undefined => {
+    const index = args.indexOf(name);
+    if (index === -1) return undefined;
+    const value = args[index + 1];
+    if (value === undefined) throw new Error(USAGE);
+    args.splice(index, 2);
+    return value;
+  };
+  const reason = takeFlag('--reason');
+  const cursor = takeFlag('--cursor');
+  const limit = takeFlag('--limit');
 
   const [command, id, txHash] = args;
   const expected: Record<string, number> = { list: 1, audit: 2, retry: 2, refund: 2, resolve: 3 };
@@ -34,7 +42,16 @@ export function parseCommand(argv: string[]): OpsRequest {
 
   if (command === 'list') return { method: 'GET', path: '/ops/wagers/failed' };
   const base = `/ops/wagers/${encodeURIComponent(id)}`;
-  if (command === 'audit') return { method: 'GET', path: `${base}/audit` };
+  if (command === 'audit') {
+    if (limit !== undefined && !/^([1-9][0-9]?|100)$/.test(limit)) throw new Error(USAGE);
+    if (cursor !== undefined && !cursor.trim()) throw new Error(USAGE);
+    const query = new URLSearchParams();
+    if (limit !== undefined) query.set('limit', limit);
+    if (cursor !== undefined) query.set('cursor', cursor);
+    const suffix = query.toString();
+    return { method: 'GET', path: `${base}/audit${suffix ? `?${suffix}` : ''}` };
+  }
+  if (cursor !== undefined || limit !== undefined) throw new Error(USAGE);
   if (!reason?.trim()) throw new Error(USAGE);
   if (command === 'retry') return { method: 'POST', path: `${base}/retry-settlement`, body: { reason } };
   if (command === 'refund') return { method: 'POST', path: `${base}/force-refund`, body: { reason } };

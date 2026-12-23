@@ -7,7 +7,7 @@ export type OperatorActionOutcome = 'applied' | 'refused';
 
 /** One operator action on a wager: who, when, what and why. Never updated. */
 @Entity('pvp_wager_audit')
-@Index('IDX_pvp_wager_audit_wagerId_createdAt', ['wagerId', 'createdAt'])
+@Index('IDX_pvp_wager_audit_wagerId_createdAt_id', ['wagerId', 'createdAt', 'id'])
 export class WagerAudit {
   @PrimaryGeneratedColumn('uuid')
   id: string;

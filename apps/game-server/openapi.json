@@ -796,6 +796,27 @@
         ],
         "type": "object"
       },
+      "WagerAuditPageDto": {
+        "properties": {
+          "items": {
+            "description": "Oldest first, ordered by (createdAt, id).",
+            "items": {
+              "$ref": "#/components/schemas/WagerAuditDto"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "description": "Pass as `cursor` for the next page.",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "type": "object"
+      },
       "WagerDto": {
         "properties": {
           "acceptedAt": {
@@ -2398,6 +2419,27 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "number"
+            }
+          },
+          {
+            "description": "`nextCursor` from the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2405,14 +2447,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/WagerAuditDto"
-                  },
-                  "type": "array"
+                  "$ref": "#/components/schemas/WagerAuditPageDto"
                 }
               }
             },
             "description": ""
+          },
+          "400": {
+            "description": "Invalid limit or cursor."
           }
         },
         "security": [
@@ -2420,7 +2462,7 @@
             "bearer": []
           }
         ],
-        "summary": "The operator actions taken on a wager",
+        "summary": "The operator actions taken on a wager, oldest first, ordered by (createdAt, id)",
         "tags": [
           "operator"
         ]

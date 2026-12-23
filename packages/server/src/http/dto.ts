@@ -85,6 +85,20 @@ export class ListWagersDto {
   cursor?: string;
 }
 
+/** Query of `GET /ops/wagers/:id/audit`. */
+export class ListAuditDto {
+  @ApiPropertyOptional({ type: Number, minimum: 1, maximum: 100, default: 50 })
+  @IsOptional()
+  @Matches(/^([1-9][0-9]?|100)$/, { message: 'limit must be a whole number from 1 to 100' })
+  limit?: string;
+
+  @ApiPropertyOptional({ description: '`nextCursor` from the previous page.', maxLength: 200 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  cursor?: string;
+}
+
 export class SubmitClaimRefundDto {
   /** The signed `claim_refund` envelope; omit in mock mode. */
   @ApiPropertyOptional({ description: 'Signed claim_refund envelope XDR (base64). Omit in mock mode.', maxLength: 20_000 })
