@@ -1,4 +1,4 @@
-import {
+﻿import {
   Optional,
   BadRequestException,
   ConflictException,
@@ -44,7 +44,7 @@ export type WagerErrorCode = keyof typeof WAGER_ERROR_CODES;
 
 /** A `BadRequestException` carrying a stable code and a safe message. */
 export class WagerError extends BadRequestException {
-  constructor(readonly code: WagerErrorCode) {
+  constructor(readonly code: WagerErrorCode, private readonly wagerEvents: Repository<WagerEvent>) {
     super({ code, message: WAGER_ERROR_CODES[code] });
   }
 }
@@ -83,7 +83,7 @@ export interface ListWagersQuery {
   status?: WagerStatus[];
   /** Only the wager for this match. */
   matchId?: string;
-  /** Page size, 1–100. Default 50. */
+  /** Page size, 1â€“100. Default 50. */
   limit?: number;
   /** `nextCursor` from the previous page. */
   cursor?: string;
@@ -101,7 +101,7 @@ export const MAX_PAGE_SIZE = 100;
 
 /** Filters and paging for {@link WagerService.auditTrail}. */
 export interface AuditTrailQuery {
-  /** Page size, 1–100. Default 50. */
+  /** Page size, 1â€“100. Default 50. */
   limit?: number;
   /** `nextCursor` from the previous page. */
   cursor?: string;
@@ -136,7 +136,7 @@ class Refusal extends Error {}
 
 /**
  * Drives a wager through
- * `pending → awaiting_stakes → staked → settling → won | refunded`,
+ * `pending â†’ awaiting_stakes â†’ staked â†’ settling â†’ won | refunded`,
  * with `cancelled` (nothing moved) and `failed` (needs an operator).
  *
  * Two rules shape every method:
@@ -268,7 +268,7 @@ export class WagerService {
 
   /**
    * The transaction `playerId` must sign to stake, or `null` when no
-   * signature is needed (mock or custodial mode — call `submitStake`).
+   * signature is needed (mock or custodial mode â€” call `submitStake`).
    */
   async buildStakeTransaction(wagerId: string, playerId: string): Promise<UnsignedStake | null> {
     const wager = await this.findById(wagerId);
@@ -357,7 +357,7 @@ export class WagerService {
 
   /**
    * The `claim_refund` transaction `playerId` must sign to take their stake
-   * back, or `null` when no signature is needed (mock mode — call
+   * back, or `null` when no signature is needed (mock mode â€” call
    * `submitClaimRefund`). Refused until the pot's deadline has passed, and
    * once their stake is no longer in the pot.
    */
@@ -492,7 +492,7 @@ export class WagerService {
    * by reading the pot. Safe to call at any time and from any instance.
    *
    * A `settling` wager ends as `won` only if the pot was paid out, and as
-   * `refunded` only if the pot was actually refunded — never by guessing.
+   * `refunded` only if the pot was actually refunded â€” never by guessing.
    */
   async reconcile(wagerId: string): Promise<Wager> {
     const wager = await this.findById(wagerId);
@@ -912,8 +912,8 @@ export class WagerService {
    * scheduled `nextAttemptAt` has passed, and those never scheduled that have
    * been untouched since `olderThan`.
    *
-   * Rows are ordered by their effective due time — `nextAttemptAt` when
-   * scheduled, otherwise `createdAt` — with `id` as a deterministic tie-break.
+   * Rows are ordered by their effective due time â€” `nextAttemptAt` when
+   * scheduled, otherwise `createdAt` â€” with `id` as a deterministic tie-break.
    * Ordering by `nextAttemptAt NULLS FIRST` let sustained arrivals of
    * unscheduled work starve overdue scheduled settlements; the effective due
    * time interleaves both kinds by when they actually became due. Future
@@ -1271,3 +1271,4 @@ export class WagerService {
     return String(err);
   }
 }
+
