@@ -1,4 +1,4 @@
-import {
+﻿import {
   Address,
   Keypair,
   Operation,
@@ -8,7 +8,7 @@ import {
   rpc as StellarRpc,
   xdr,
 } from '@stellar/stellar-sdk';
-import { Stroops, toBigInt } from './amount';
+import { Stroops, toBigInt, parseStakeAmount } from './amount';
 import { hexToBytes } from './bytes';
 import type { PvpEscrowEvent } from './events';
 import { Logger, SimulationError, SorobanRpc, Submission } from './soroban-rpc';
@@ -164,10 +164,10 @@ export interface OnChainConfig {
  * token. Returned by {@link PvpEscrowClient.getReadiness}.
  *
  * Narrow on `status`:
- * - `'ready'`       — live and the token is accepted.
- * - `'maintenance'` — paused; operations are suspended contract-wide.
- * - `'unsupported'` — running but the token is not on the allowlist.
- * - `'unknown'`     — a read call failed; `error` carries the thrown value.
+ * - `'ready'`       â€” live and the token is accepted.
+ * - `'maintenance'` â€” paused; operations are suspended contract-wide.
+ * - `'unsupported'` â€” running but the token is not on the allowlist.
+ * - `'unknown'`     â€” a read call failed; `error` carries the thrown value.
  */
 export type EscrowReadiness =
   | { status: 'ready'; config: OnChainConfig }
@@ -177,7 +177,7 @@ export type EscrowReadiness =
 
 /**
  * The contract's `Resolved` event. `payout` went to the winner and `fee` to
- * `feeRecipient`; `payout + fee` is exactly the pot (`2 × stakeAmount`).
+ * `feeRecipient`; `payout + fee` is exactly the pot (`2 Ã— stakeAmount`).
  */
 export interface ResolvedEvent {
   sessionId: string;
@@ -260,7 +260,7 @@ export class PvpEscrowClient {
         addressToScVal(params.playerA),
         addressToScVal(params.playerB),
         addressToScVal(params.token),
-        nativeToScVal(toBigInt(params.stakeAmount), { type: 'i128' }),
+        nativeToScVal(parseStakeAmount(params.stakeAmount), { type: 'i128' }),
         nativeToScVal(params.timeoutLedgers, { type: 'u32' }),
       ],
       options,
@@ -565,10 +565,10 @@ export class PvpEscrowClient {
    * readiness snapshot. A client preparing a new match uses this to tell
    * maintenance from a misconfigured token before showing the UI.
    *
-   * - `'ready'`       — contract is live and `token` is on the allowlist.
-   * - `'maintenance'` — `is_paused` returned `true`; operations are suspended.
-   * - `'unsupported'` — running but `token` is absent from `get_config().tokens`.
-   * - `'unknown'`     — either read failed; check `error` for diagnostics.
+   * - `'ready'`       â€” contract is live and `token` is on the allowlist.
+   * - `'maintenance'` â€” `is_paused` returned `true`; operations are suspended.
+   * - `'unsupported'` â€” running but `token` is absent from `get_config().tokens`.
+   * - `'unknown'`     â€” either read failed; check `error` for diagnostics.
    *
    * Never submits a transaction.
    */
@@ -691,3 +691,5 @@ function decodeStatus(value: unknown): OnChainPotStatus {
   if (Array.isArray(value) && typeof value[0] === 'string') return decodeStatus(value[0]);
   throw new Error(`Unrecognised pot status ${JSON.stringify(value)}`);
 }
+
+

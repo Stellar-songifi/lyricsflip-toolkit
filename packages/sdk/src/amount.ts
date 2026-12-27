@@ -140,3 +140,28 @@ export function assertPositiveStroops(amount: Stroops, field = 'amount'): Stroop
   }
   return value.toString();
 }
+
+/**
+ * Maximum stake the escrow contract accepts in a single pot.
+ * Mirrors `MAX_STAKE_AMOUNT` in `contracts/pvp-escrow/src/lib.rs`:
+ *   i128::MAX / 2
+ */
+export const MAX_STAKE_AMOUNT = I128_MAX / 2n;
+
+/**
+ * Parses and validates a stake amount for pot creation, matching the
+ * contract's `open_pot` bound: 0 < amount <= MAX_STAKE_AMOUNT.
+ * Returns a bigint for `nativeToScVal`. Does not affect generic conversions.
+ */
+export function parseStakeAmount(amount: Stroops | bigint, field = 'stakeAmount'): bigint {
+  const value = typeof amount === 'bigint' ? amount : toBigInt(amount);
+  if (value <= 0n) {
+    throw new InvalidAmountError(`${field} must be greater than zero`);
+  }
+  if (value > MAX_STAKE_AMOUNT) {
+    throw new InvalidAmountError(
+      `${field} exceeds MAX_STAKE_AMOUNT (${MAX_STAKE_AMOUNT.toString()} stroops)`,
+    );
+  }
+  return value;
+}
