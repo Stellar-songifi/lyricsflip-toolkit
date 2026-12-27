@@ -1,4 +1,4 @@
-import {
+﻿import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -15,6 +15,7 @@ import { DEFAULTS, PVP_SETTLEMENT_OPTIONS, PvpSettlementOptions } from '../optio
 import { WalletLinkService } from '../wallet/wallet-link.service';
 import { PvpEvent } from './wager.events';
 import { SettlementKind, Wager, WagerStatus } from './wager.entity';
+import { WagerEvent } from './wager-event.entity';
 
 export interface CreateWagerInput {
   /** The game's id for the match. One wager per match. */
@@ -32,7 +33,7 @@ export type MatchResult = { winnerId: string } | { draw: true };
 
 /**
  * Drives a wager through
- * `pending → awaiting_stakes → staked → settling → won | refunded`,
+ * `pending â†’ awaiting_stakes â†’ staked â†’ settling â†’ won | refunded`,
  * with `cancelled` (nothing moved) and `failed` (needs an operator).
  *
  * Two rules shape every method:
@@ -89,7 +90,7 @@ export class WagerService {
         status: WagerStatus.PENDING,
       }),
     );
-    this.emit({ type: 'wager.created', wager });
+    await this.emit({ type: 'wager.created', wager });
     return wager;
   }
 
@@ -153,7 +154,7 @@ export class WagerService {
 
   /**
    * The transaction `playerId` must sign to stake, or `null` when no
-   * signature is needed (mock or custodial mode — call `submitStake`).
+   * signature is needed (mock or custodial mode â€” call `submitStake`).
    */
   async buildStakeTransaction(wagerId: string, playerId: string): Promise<UnsignedStake | null> {
     const wager = await this.findById(wagerId);
@@ -266,7 +267,7 @@ export class WagerService {
    * by reading the pot. Safe to call at any time and from any instance.
    *
    * A `settling` wager ends as `won` only if the pot was paid out, and as
-   * `refunded` only if the pot was actually refunded — never by guessing.
+   * `refunded` only if the pot was actually refunded â€” never by guessing.
    */
   async reconcile(wagerId: string): Promise<Wager> {
     const wager = await this.findById(wagerId);
@@ -356,7 +357,7 @@ export class WagerService {
         potDeadlineLedger: outcome.deadlineLedger ?? pot?.deadlineLedger ?? null,
       });
       const opened = await this.findById(wager.id);
-      this.emit({ type: 'wager.accepted', wager: opened });
+      await this.emit({ type: 'wager.accepted', wager: opened });
       return opened;
     }
     return this.findById(wager.id);
@@ -388,7 +389,7 @@ export class WagerService {
     );
     const updated = await this.findById(wager.id);
     if (staked.affected) {
-      this.emit({ type: 'wager.staked', wager: updated });
+      await this.emit({ type: 'wager.staked', wager: updated });
     }
     return updated;
   }
@@ -467,7 +468,7 @@ export class WagerService {
     const moved = await this.transition(wager.id, WagerStatus.SETTLING, { status });
     const finished = await this.findById(wager.id);
     if (moved) {
-      this.emit({ type: status === WagerStatus.WON ? 'wager.won' : 'wager.refunded', wager: finished });
+      await this.emit({ type: status === WagerStatus.WON ? 'wager.won' : 'wager.refunded', wager: finished });
     }
     return finished;
   }
@@ -479,7 +480,7 @@ export class WagerService {
       failureReason: reason,
     });
     const failed = await this.findById(wager.id);
-    if (moved) this.emit({ type: 'wager.failed', wager: failed });
+    if (moved) await this.emit({ type: 'wager.failed', wager: failed });
     return failed;
   }
 
@@ -493,7 +494,7 @@ export class WagerService {
       { status: WagerStatus.CANCELLED },
     );
     const cancelled = await this.findById(wager.id);
-    if (moved.affected) this.emit({ type: 'wager.cancelled', wager: cancelled });
+    if (moved.affected) await this.emit({ type: 'wager.cancelled', wager: cancelled });
     return cancelled;
   }
 
@@ -535,9 +536,18 @@ export class WagerService {
     return wager.acceptedAt.getTime() + windowMs < Date.now();
   }
 
-  private emit(event: PvpEvent): void {
+  private async emit(event: PvpEvent): Promise<void> {
     try {
-      this.options.onEvent?.(event);
+      await this.wagerEvents.insert({
+        wagerId: event.wager.id,
+        type: event.type,
+        payload: { wager: event.wager },
+      });
+    } catch (err) {
+      this.logger.error(`Failed to persist event ${event.type}`, err as Error);
+    }
+    try {
+      await this.options.onEvent?.(event);
     } catch (err) {
       this.logger.error(`onEvent handler threw for ${event.type}`, err as Error);
     }
