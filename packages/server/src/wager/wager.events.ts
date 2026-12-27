@@ -9,7 +9,11 @@ export type PvpEventType =
   | 'wager.cancelled'
   | 'wager.failed';
 
-/** Emitted through `PvpSettlementOptions.onEvent` after a status change commits. */
+/**
+ * Emitted through `PvpSettlementOptions.onEvent`, right after the status change
+ * commits. Delivery is not durable: a crash in between loses the event, so
+ * handlers should be able to recover from the wager row.
+ */
 export interface PvpEvent {
   type: PvpEventType;
   wager: Wager;

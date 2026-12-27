@@ -28,16 +28,34 @@ export function seededRandom(seed: number): () => number {
 /**
  * Picks `count` distinct ids, always the same ones for the same seed and
  * pool. The pool is sorted first so the caller's ordering can't matter.
+ *
+ * `exclude` lists ids to avoid (e.g. recently used lyrics). Fresh ids are
+ * taken first; only when fewer than `count` fresh ids remain are the excluded
+ * ones added back, as few as needed, so the day is still complete (repeats
+ * beat an empty day) while repeats are minimized.
  */
-export function pickDeterministic(ids: string[], count: number, seed: string): string[] {
-  const pool = [...ids].sort();
+export function pickDeterministic(
+  ids: string[],
+  count: number,
+  seed: string,
+  exclude: Iterable<string> = [],
+): string[] {
+  const excluded = new Set(exclude);
+  const fresh = ids.filter((id) => !excluded.has(id));
+  const recent = ids.filter((id) => excluded.has(id));
   const random = seededRandom(hashSeed(seed));
-  const take = Math.min(count, pool.length);
-  for (let i = 0; i < take; i++) {
-    const j = i + Math.floor(random() * (pool.length - i));
-    [pool[i], pool[j]] = [pool[j], pool[i]];
-  }
-  return pool.slice(0, take);
+  const shuffle = (group: string[]): string[] => {
+    const pool = [...group].sort();
+    for (let i = 0; i < pool.length; i++) {
+      const j = i + Math.floor(random() * (pool.length - i));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    return pool;
+  };
+  const freshPicks = shuffle(fresh).slice(0, count);
+  const repeatsNeeded = Math.max(0, count - freshPicks.length);
+  const repeatPicks = repeatsNeeded > 0 ? shuffle(recent).slice(0, repeatsNeeded) : [];
+  return [...freshPicks, ...repeatPicks];
 }
 
 /** The current UTC day as `YYYY-MM-DD`. */

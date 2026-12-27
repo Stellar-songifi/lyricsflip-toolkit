@@ -4,7 +4,7 @@ import { Keypair, Networks, TransactionBuilder } from '@stellar/stellar-sdk';
 import { Client } from 'pg';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
-import { AppDataSource } from '../src/config/data-source';
+import { createAppDataSource } from '../src/config/data-source';
 import { Difficulty, Lyric } from '../src/modules/lyrics/entities/lyric.entity';
 
 export const LYRICS = Array.from({ length: 14 }, (_, i) => ({
@@ -31,17 +31,20 @@ export async function resetDatabase(): Promise<void> {
   await admin.query(`CREATE DATABASE "${name}"`);
   await admin.end();
 
-  await AppDataSource.initialize();
-  await AppDataSource.runMigrations();
-  await AppDataSource.getRepository(Lyric).save(LYRICS);
-  await AppDataSource.destroy();
+  const dataSource = createAppDataSource();
+  await dataSource.initialize();
+  await dataSource.runMigrations();
+  await dataSource.getRepository(Lyric).save(LYRICS);
+  await dataSource.destroy();
 }
 
 export async function bootApp(): Promise<INestApplication> {
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
   const app = moduleRef.createNestApplication();
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true, forbidNonWhitelisted: true }));
-  await app.init();
+  // Supertest clients share a loopback proxy. Give each wallet its own sign-in quota.
+  app.getHttpAdapter().getInstance().set('trust proxy', 'loopback');
+  await app.listen(0, '127.0.0.1');
   return app;
 }
 
@@ -51,18 +54,23 @@ export interface Player {
   wallet: Keypair;
 }
 
+let nextClient = 1;
+
 /** Signs in with a fresh wallet through SEP-10. */
 export async function signIn(app: INestApplication): Promise<Player> {
   const wallet = Keypair.random();
+  const clientIp = `192.0.2.${nextClient++}`;
   const server = app.getHttpServer();
   const challenge = await request(server)
     .post('/auth/stellar/challenge')
+    .set('X-Forwarded-For', clientIp)
     .send({ walletAddress: wallet.publicKey() })
     .expect(201);
   const tx = TransactionBuilder.fromXDR(challenge.body.transactionXdr, Networks.TESTNET);
   tx.sign(wallet);
   const verified = await request(server)
     .post('/auth/stellar/verify')
+    .set('X-Forwarded-For', clientIp)
     .send({ walletAddress: wallet.publicKey(), signedTransactionXdr: tx.toXDR() })
     .expect(201);
   return { id: verified.body.user.id, token: verified.body.accessToken, wallet };

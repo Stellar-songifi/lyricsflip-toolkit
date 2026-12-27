@@ -3,6 +3,7 @@ import {
   CreateDateColumn,
   Entity,
   Index,
+  Check,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
@@ -12,6 +13,13 @@ import {
  *
  * - `cancelled`: ended before any money moved (declined, or never accepted).
  * - `failed`: needs an operator; `failureReason` says why.
+ *
+ * Postgres enforces the row invariants with CHECK constraints:
+ * `CHK_pvp_wagers_distinct_players` (from `CreatePvpTables1760000000000`), and
+ * from `AddWagerInvariantChecks1760000000002`: `CHK_pvp_wagers_stake_amount`,
+ * `CHK_pvp_wagers_settlement_kind`,
+ * `CHK_pvp_wagers_won`, `CHK_pvp_wagers_winner_kind`,
+ * `CHK_pvp_wagers_winner_player` and `CHK_pvp_wagers_reconcile_attempts`.
  */
 export enum WagerStatus {
   PENDING = 'pending',
@@ -30,6 +38,22 @@ export enum SettlementKind {
   REFUND = 'refund',
 }
 
+/**
+ * Machine-readable reason a wager failed. Recorded alongside the free-text
+ * `failureReason` so observers (metrics, alerts) never have to parse prose.
+ *
+ * - `retries_exhausted`: the reconciler gave up after `reconcileAttempts`.
+ * - `settlement_error`: a settlement attempt failed but retries remain.
+ * - `stake_error`: a stake confirmation failed.
+ * - `unknown`: legacy rows written before this column existed.
+ */
+export enum WagerFailureCategory {
+  RETRIES_EXHAUSTED = 'retries_exhausted',
+  SETTLEMENT_ERROR = 'settlement_error',
+  STAKE_ERROR = 'stake_error',
+  UNKNOWN = 'unknown',
+}
+
 export const TERMINAL_STATUSES: readonly WagerStatus[] = [
   WagerStatus.WON,
   WagerStatus.REFUNDED,
@@ -43,12 +67,21 @@ export const TERMINAL_STATUSES: readonly WagerStatus[] = [
  * id can be any string.
  */
 @Entity('pvp_wagers')
+@Index('IDX_pvp_wagers_playerAId_createdAt', ['playerAId', 'createdAt'])
+@Index('IDX_pvp_wagers_playerBId_createdAt', ['playerBId', 'createdAt'])
+@Check('CHK_pvp_wagers_distinct_players', `"playerAId" <> "playerBId"`)
+@Check('CHK_pvp_wagers_stake_amount', `"stakeAmount" ~ '^[1-9][0-9]*$'`)
+@Check('CHK_pvp_wagers_settlement_kind', `"status" NOT IN ('settling', 'won', 'refunded') OR "settlementKind" IS NOT NULL`)
+@Check('CHK_pvp_wagers_won', `"status" <> 'won' OR ("winnerId" IS NOT NULL AND "settlementKind" = 'payout')`)
+@Check('CHK_pvp_wagers_winner_kind', `("winnerId" IS NULL) = ("settlementKind" IS NULL OR "settlementKind" <> 'payout')`)
+@Check('CHK_pvp_wagers_winner_player', `"winnerId" IS NULL OR "winnerId" IN ("playerAId", "playerBId")`)
+@Check('CHK_pvp_wagers_reconcile_attempts', `"reconcileAttempts" >= 0`)
 export class Wager {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
   /** The game's identifier for the match this wager is attached to. */
-  @Index({ unique: true })
+  @Index('IDX_pvp_wagers_matchId', { unique: true })
   @Column({ type: 'varchar', length: 128 })
   matchId: string;
 
@@ -64,7 +97,7 @@ export class Wager {
   @Column({ type: 'varchar', length: 40 })
   stakeAmount: string;
 
-  @Index()
+  @Index('IDX_pvp_wagers_status')
   @Column({ type: 'enum', enum: WagerStatus, enumName: 'pvp_wager_status', default: WagerStatus.PENDING })
   status: WagerStatus;
 
@@ -111,8 +144,24 @@ export class Wager {
   @Column({ type: 'integer', default: 0 })
   reconcileAttempts: number;
 
+  /**
+   * When the reconciler may next attempt this wager. `null` means "due now"
+   * (never attempted, or explicitly reset). Set by the reconciler's backoff
+   * policy so retry timing does not depend on `updatedAt` or sweep cadence.
+   */
+  @Index('IDX_pvp_wagers_nextAttemptAt')
+  @Column({ type: 'timestamptz', nullable: true })
+  nextAttemptAt: Date | null;
+
   @Column({ type: 'text', nullable: true })
   failureReason: string | null;
+
+  /** Legacy backfills use the names written by AddWagerFailureCategory. */
+  @Column({ type: 'varchar', nullable: true })
+  failureCategory: WagerFailureCategory | 'exhausted_retries' | 'unrelated' | null;
+
+  @Column({ type: 'integer', nullable: true })
+  failureAttempts: number | null;
 
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;

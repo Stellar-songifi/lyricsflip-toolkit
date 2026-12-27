@@ -3,10 +3,12 @@ import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { JwtService } from '@nestjs/jwt';
 import { Keypair } from '@stellar/stellar-sdk';
-import type { PvpSettlementOptions } from '@lyricsflip-toolkit/server';
+import { DEFAULTS, type PvpSettlementOptions } from '@lyricsflip-toolkit/server';
 import { AppConfig } from '../../config/configuration';
 import { bearerToken } from '../auth/jwt.config';
+import { resolverSecretProvider } from './resolver-secret.source';
 import type { JwtPayload } from '../auth/strategies/jwt.strategy';
+import { MetricsService, ReconcileSweepOutcome } from '../../metrics/metrics.service';
 
 const logger = new Logger('Settlement');
 
@@ -19,9 +21,11 @@ export function settlementOptions(
   config: ConfigService<AppConfig, true>,
   jwt: JwtService,
   events: EventEmitter2,
+  metrics: MetricsService,
 ): PvpSettlementOptions {
   const stellar = config.get('stellar', { infer: true });
   const sep10 = config.get('sep10', { infer: true });
+  metrics.setReconcileInterval(DEFAULTS.reconcileIntervalSeconds);
 
   let signingSecret = sep10.signingSecret;
   if (!signingSecret) {
@@ -42,8 +46,9 @@ export function settlementOptions(
             networkPassphrase: stellar.networkPassphrase,
             escrowContractId: stellar.escrowContractId,
             tokenContractId: stellar.tokenContractId,
-            resolverSecret: stellar.resolverSecret,
+            ...resolverKeyOptions(stellar.resolverSecretConfig, stellar.resolverSecretCacheTtlMs),
             custodyMode: stellar.custodyMode,
+            httpTimeoutMs: stellar.httpTimeoutMs,
           }
         : undefined,
     sep10: {
@@ -63,5 +68,41 @@ export function settlementOptions(
     onEvent: (event) => {
       events.emit(`pvp.${event.type}`, event);
     },
+    observability: {
+      onReconcileSweep: ({
+        outcome,
+        durationSeconds,
+        backlog,
+        selected,
+      }: {
+        outcome: ReconcileSweepOutcome;
+        durationSeconds: number;
+        backlog?: number;
+        selected?: number;
+      }) => {
+        metrics.observeReconcileSweep(outcome, durationSeconds, backlog, selected);
+      },
+      onReconcileExhausted: () => {
+        metrics.observeReconcileAttemptsExhausted();
+      },
+    },
+  } as PvpSettlementOptions;
+}
+
+/**
+ * A static `resolverSecret` for the `env` source; otherwise a
+ * `resolverSecretProvider` the toolkit re-reads after `cacheTtlMs`, so the key
+ * can be rotated without a restart (#68).
+ */
+function resolverKeyOptions(
+  config: AppConfig['stellar']['resolverSecretConfig'],
+  cacheTtlMs: number,
+): { resolverSecret?: string; resolverSecretProvider?: () => Promise<string>; resolverSecretCacheTtlMs?: number } {
+  if (!config) return {};
+  if (config.source === 'env') return { resolverSecret: config.secret };
+  logger.log(`Resolver key source: ${config.source} (re-read every ${cacheTtlMs} ms)`);
+  return {
+    resolverSecretProvider: resolverSecretProvider(config) ?? undefined,
+    resolverSecretCacheTtlMs: cacheTtlMs,
   };
 }

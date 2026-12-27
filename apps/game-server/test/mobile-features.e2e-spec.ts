@@ -1,6 +1,8 @@
 import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
+import { DataSource } from 'typeorm';
 import { PushTransport, RecordingPushTransport } from '../src/modules/push/expo-push.client';
+import { Challenge, ChallengeStatus } from '../src/modules/challenges/entities/challenge.entity';
 import { LYRICS, auth, bootApp, eventually, resetDatabase, signIn } from './e2e-app';
 
 describe('features the mobile app relies on (e2e)', () => {
@@ -38,7 +40,7 @@ describe('features the mobile app relies on (e2e)', () => {
       const res = await request(server)
         .post('/daily/guess')
         .set(...auth(player))
-        .send({ lyricId: first.id, guess: title })
+        .send({ date: today.body.date, lyricId: first.id, guess: title })
         .expect(201);
       expect(res.body.outcome).toBe('correct');
       expect(res.body.points).toBeGreaterThan(0);
@@ -46,7 +48,7 @@ describe('features the mobile app relies on (e2e)', () => {
       await request(server)
         .post('/daily/guess')
         .set(...auth(player))
-        .send({ lyricId: first.id, guess: title })
+        .send({ date: today.body.date, lyricId: first.id, guess: title })
         .expect(400);
 
       const me = await request(server).get('/users/me').set(...auth(player)).expect(200);
@@ -57,10 +59,11 @@ describe('features the mobile app relies on (e2e)', () => {
 
     it("rejects lyrics that aren't in today's set", async () => {
       const player = await signIn(app);
+      const today = await request(server).get('/daily').set(...auth(player)).expect(200);
       await request(server)
         .post('/daily/guess')
         .set(...auth(player))
-        .send({ lyricId: '00000000-0000-4000-8000-000000000000', guess: 'x' })
+        .send({ date: today.body.date, lyricId: '00000000-0000-4000-8000-000000000000', guess: 'x' })
         .expect(400);
     });
   });
@@ -95,10 +98,10 @@ describe('features the mobile app relies on (e2e)', () => {
         .send({ opponentUsername: me.body.username })
         .expect(201);
 
-      const push = pushes.sent.find((m) => m.to === token);
+      const push = await eventually(async () => pushes.sent.find((m) => m.to === token));
       expect(push?.data).toMatchObject({
         type: 'challenge.invite',
-        url: `lyricsflip://challenge/${created.body.code}`,
+        url: `https://lyricsflip.stellarsongifi.com/challenge/${created.body.code}`,
       });
 
       await request(server).post(`/challenges/${created.body.code}/accept`).set(...auth(stranger)).expect(400);
@@ -115,16 +118,18 @@ describe('features the mobile app relies on (e2e)', () => {
       const { body } = await request(server).post(`/challenges/${created.body.code}/accept`).set(...auth(guest)).expect(201);
 
       for (let round = 0; round < 10; round++) {
-        await request(server)
-          .post('/game/guess')
-          .set(...auth(host))
-          .send({ sessionId: body.gameSessionId, guess: 'nope' })
-          .expect(201);
+        for (const player of [host, guest]) {
+          await request(server)
+            .post('/game/guess')
+            .set(...auth(player))
+            .send({ sessionId: body.gameSessionId, guess: 'nope' })
+            .expect(201);
+        }
       }
 
       await eventually(async () => tokens.every((t) => pushes.sent.some((m) => m.to === t && m.data?.type === 'match.finished')));
       const hostPush = pushes.sent.find((m) => m.to === tokens[0] && m.data?.type === 'match.finished');
-      expect(hostPush?.data?.url).toBe(`lyricsflip://results/${body.gameSessionId}`);
+      expect(hostPush?.data?.url).toBe(`https://lyricsflip.stellarsongifi.com/results/${body.gameSessionId}`);
       expect(hostPush?.body).toMatch(/draw/);
     });
 
@@ -135,6 +140,73 @@ describe('features the mobile app relies on (e2e)', () => {
       await request(server).patch('/users/me').set(...auth(a)).send({ username: name }).expect(200);
       await request(server).patch('/users/me').set(...auth(b)).send({ username: name }).expect(409);
       await request(server).patch('/users/me').set(...auth(b)).send({ username: 'Bad Name!' }).expect(400);
+    });
+  });
+
+  describe('challenge codes', () => {
+    it('gives every code out exactly once when creations land at the same time', async () => {
+      const players = await Promise.all(Array.from({ length: 8 }, () => signIn(app)));
+
+      const responses = await Promise.all(
+        players.map((player) => request(server).post('/challenges').set(...auth(player)).send({})),
+      );
+
+      for (const res of responses) expect(res.status).toBe(201);
+      const codes = responses.map((res) => res.body.code as string);
+      expect(new Set(codes).size).toBe(codes.length);
+      for (const code of codes) expect(code).toMatch(/^[A-Z2-9]{6}$/);
+    });
+
+    it('has a live unique constraint on code, which is what the insert retry relies on', async () => {
+      const host = await signIn(app);
+      const created = await request(server)
+        .post('/challenges')
+        .set(...auth(host))
+        .send({})
+        .expect(201);
+
+      const repo = app.get(DataSource).getRepository(Challenge);
+      const duplicate = repo.create({
+        code: created.body.code,
+        hostUserId: host.id,
+        status: ChallengeStatus.PENDING,
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+
+      // A second row with an existing code must be refused by the migrated
+      // schema. If this ever succeeds, the constraint was dropped and the
+      // collision the service retries on has turned into a silent duplicate.
+      const error = await repo.save(duplicate).catch((err: unknown) => err);
+      expect((error as { driverError?: { code?: string } }).driverError?.code).toBe('23505');
+    });
+  });
+
+  describe('room capacity with lyric filters', () => {
+    it('stores genre, decade and maxPlayers, and enforces the limit on join and in the lobby', async () => {
+      const host = await signIn(app);
+      const guest = await signIn(app);
+      const extra = await signIn(app);
+
+      const created = await request(server)
+        .post('/game/sessions')
+        .set(...auth(host))
+        .send({ mode: 'room', genre: 'pop', decade: 2010, maxPlayers: 2 })
+        .expect(201);
+
+      const sessionId = created.body.id ?? created.body.sessionId;
+      expect(created.body.genre).toBe('pop');
+      expect(created.body.decade).toBe(2010);
+      expect(created.body.maxPlayers).toBe(2);
+
+      const rooms = await request(server).get('/game/rooms').set(...auth(host)).expect(200);
+      const room = rooms.body.rooms.find((r: { id?: string; sessionId?: string }) => (r.id ?? r.sessionId) === sessionId);
+      expect(room).toBeDefined();
+      expect(room.genre).toBe('pop');
+      expect(room.decade).toBe(2010);
+      expect(room.maxPlayers).toBe(2);
+
+      await request(server).post(`/game/sessions/${sessionId}/join`).set(...auth(guest)).expect(201);
+      await request(server).post(`/game/sessions/${sessionId}/join`).set(...auth(extra)).expect(400);
     });
   });
 

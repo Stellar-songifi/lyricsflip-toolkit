@@ -4,6 +4,8 @@
 
 # lyricsflip-toolkit
 
+[![integration](https://github.com/Stellar-songifi/lyricsflip-toolkit/actions/workflows/integration.yml/badge.svg)](https://github.com/Stellar-songifi/lyricsflip-toolkit/actions/workflows/integration.yml)
+
 **Settlement toolkit for head-to-head games on Stellar.**
 Your game server decides who won. A Soroban escrow contract holds both stakes and pays the winner,
 and it is built so that even a compromised server can't drain it.
@@ -127,11 +129,49 @@ lyricsflip-toolkit/
 ### Prerequisites
 
 - Node.js 22.12+ (`@stellar/stellar-sdk` 17 requires it)
-- PostgreSQL 14+
+- PostgreSQL 14+ (or Docker Compose, see [Local services](#local-services))
 - For contract work: Rust (see `.tool-versions`), the `wasm32v1-none` target, and the
   [Stellar CLI](https://developers.stellar.org/docs/tools/stellar-cli)
 - For Stellar integration tests: Docker, to run `stellar/quickstart` locally
 - For mobile: the Expo toolchain, and Expo Go or an iOS simulator / Android emulator
+
+### Local services
+
+The repo ships a [`docker-compose.yml`](docker-compose.yml) that mirrors what CI runs, so you don't
+have to reconstruct the setup from `.github/workflows/node.yml` and `integration.yml` by hand.
+
+Start Postgres (the same image and version as `node.yml`):
+
+```bash
+docker compose up -d
+```
+
+This exposes Postgres on `localhost:5432` with user `postgres`, password `postgres` and database
+`lyricsflip_test`, which matches the defaults used by `PVP_TEST_DATABASE_URL` and
+`E2E_DATABASE_URL`. Point those variables at it (or leave them unset to use the defaults) and
+`npm test` / `npm run test:e2e` work with no further setup.
+
+For the Stellar integration tests, also start the local network (the same `stellar/quickstart`
+setup as `integration.yml`):
+
+```bash
+docker compose --profile stellar up -d
+```
+
+This serves the local Stellar RPC on `http://localhost:8000/soroban/rpc` and Horizon on
+`http://localhost:8000`, which is what `npm run test:integration -w @lyricsflip-toolkit/server`
+expects. Stop everything with `docker compose down` (add `-v` to drop the Postgres volume).
+
+### Use the toolkit in your own game
+
+```bash
+npm install @lyricsflip-toolkit/sdk                                     # clients and wallets
+npm install @lyricsflip-toolkit/server @nestjs/common @nestjs/core \
+  @nestjs/typeorm typeorm reflect-metadata @stellar/stellar-sdk         # NestJS game servers
+```
+
+See the [server](packages/server/README.md) and [SDK](packages/sdk/README.md) docs. Releases and
+changelogs are managed with [changesets](.changeset/README.md).
 
 ### Clone and build
 
@@ -141,6 +181,8 @@ cd lyricsflip-toolkit
 npm install
 npm run build        # builds packages/sdk and packages/server first; the apps import their dist
 ```
+
+The default branch is `main`. Branch off it for each change.
 
 ### Contracts
 
@@ -198,7 +240,12 @@ Full setup, including env variables and testnet deployment, is in
   from the authenticated session, never from a request body.
 - Custodial mode is refused on Stellar mainnet.
 
-Read [`docs/threat-model.md`](docs/threat-model.md) for what the toolkit does and does not protect against.
+Those protections are against the resolver and the players. **The contract does not protect against
+its admin**, who can replace the resolver or the contract code. Auditors should start with the
+contract's [threat model and known limitations](contracts/pvp-escrow/docs/threat-model.md).
+
+Read [`docs/threat-model.md`](docs/threat-model.md) for what the toolkit as a whole does and does not protect against.
+To report a vulnerability privately, follow [`SECURITY.md`](SECURITY.md).
 
 ## When to use something else
 
@@ -208,9 +255,12 @@ See [`docs/alternatives.md`](docs/alternatives.md).
 
 ## Docs
 
+- [SDK API reference](packages/sdk/docs/api/README.md): generated from the source of `packages/sdk`.
 - [`docs/architecture.md`](docs/architecture.md) — components and the wager lifecycle
 - [`docs/integration-guide.md`](docs/integration-guide.md) — add stakes to your own game
 - [`docs/threat-model.md`](docs/threat-model.md) — trust assumptions and attack scenarios
+- [`contracts/pvp-escrow/docs/threat-model.md`](contracts/pvp-escrow/docs/threat-model.md) — contract audit scope: actors, assumptions, known limitations
+- [`SECURITY.md`](SECURITY.md) — supported versions and how to report a vulnerability privately
 - [`docs/alternatives.md`](docs/alternatives.md) — other Stellar escrow options
 - [`docs/mobile.md`](docs/mobile.md) — the Expo app
 - [`docs/wallet-spike.md`](docs/wallet-spike.md) — mobile wallet options (passkeys and others)

@@ -4,20 +4,26 @@ import { ESCROW_GATEWAY, EscrowGateway } from './escrow/escrow.gateway';
 import { MockEscrowGateway } from './escrow/mock-escrow.gateway';
 import { MockPot } from './escrow/mock-pot.entity';
 import { StellarEscrowGateway } from './escrow/stellar-escrow.gateway';
+import { PvpOperatorGuard } from './http/operator.guard';
+import { OpsController } from './http/ops.controller';
 import { PvpPlayerGuard } from './http/player.guard';
+import { ResolverController } from './http/resolver.controller';
 import { WagerController } from './http/wager.controller';
 import { WalletController } from './http/wallet.controller';
 import { PVP_SETTLEMENT_OPTIONS, PvpSettlementOptions, validateOptions } from './options';
 import { WagerReconcilerService } from './reconcile/wager-reconciler.service';
+import { WagerAudit } from './wager/wager-audit.entity';
 import { Wager } from './wager/wager.entity';
 import { WagerEvent } from './wager/wager-event.entity';
 import { WagerService } from './wager/wager.service';
 import { Sep10Service } from './wallet/sep10.service';
+import { Sep45Service } from './wallet/sep45.service';
+import { Sep10CleanupService } from './wallet/sep10-cleanup.service';
+import { Sep10Redeemed } from './wallet/sep10-redeemed.entity';
 import { WalletLink } from './wallet/wallet-link.entity';
 import { WalletLinkService } from './wallet/wallet-link.service';
-
 /** Entities to add to the host app's TypeORM `entities`. */
-export const PVP_ENTITIES = [Wager, WalletLink, MockPot];
+export const PVP_ENTITIES = [Wager, WagerAudit, WalletLink, MockPot, Sep10Redeemed];
 
 export interface PvpSettlementAsyncOptions extends Pick<ModuleMetadata, 'imports'> {
   inject?: any[];
@@ -63,7 +69,9 @@ export class PvpSettlementModule {
     imports: NonNullable<ModuleMetadata['imports']>,
     withControllers: boolean,
   ): DynamicModule {
-    const controllers: Type[] = withControllers ? [WagerController, WalletController] : [];
+    const controllers: Type[] = withControllers
+      ? [WagerController, WalletController, ResolverController, OpsController]
+      : [];
     return {
       module: PvpSettlementModule,
       // Global, so the host's own modules (auth, game logic) can inject
@@ -82,11 +90,14 @@ export class PvpSettlementModule {
         },
         WalletLinkService,
         Sep10Service,
+        Sep45Service,
+        Sep10CleanupService,
         WagerService,
         WagerReconcilerService,
         PvpPlayerGuard,
+        PvpOperatorGuard,
       ],
-      exports: [WagerService, WalletLinkService, Sep10Service, ESCROW_GATEWAY, PVP_SETTLEMENT_OPTIONS],
+      exports: [WagerService, WalletLinkService, Sep10Service, Sep45Service, ESCROW_GATEWAY, PVP_SETTLEMENT_OPTIONS],
     };
   }
 }

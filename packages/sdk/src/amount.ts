@@ -16,8 +16,14 @@ export const STROOPS_PER_TOKEN = 10n ** BigInt(TOKEN_DECIMALS);
 export const I128_MAX = (1n << 127n) - 1n;
 export const I128_MIN = -(1n << 127n);
 
-const DISPLAY_AMOUNT_PATTERN = /^\d+(\.\d{1,7})?$/;
+/**
+ * Largest precision the helpers accept. An i128 holds 38 full decimal digits,
+ * so a larger scale could not represent even one whole token.
+ */
+export const MAX_TOKEN_DECIMALS = 38;
+
 const STROOPS_PATTERN = /^-?\d+$/;
+const DISPLAY_AMOUNT_PATTERN = /^(\d+)(?:\.(\d+))?$/;
 
 /** Thrown for a malformed or out-of-range amount. */
 export class InvalidAmountError extends Error {
@@ -41,39 +47,77 @@ export function toBigInt(stroops: Stroops): bigint {
   return value;
 }
 
+/** Throws unless `decimals` is a whole number from 0 to {@link MAX_TOKEN_DECIMALS}. */
+export function assertTokenDecimals(decimals: number): number {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > MAX_TOKEN_DECIMALS) {
+    throw new InvalidAmountError(
+      `Invalid token precision "${String(decimals)}": expected a whole number from 0 to ${MAX_TOKEN_DECIMALS}`,
+    );
+  }
+  return decimals;
+}
+
 /**
- * Converts a display amount ("10", "10.5", "0.0000001") into stroops, on the
- * string itself so values like "0.1" survive exactly.
+ * Converts a display amount into base units at the token's precision, on the
+ * string itself so values like "0.1" survive exactly. `decimals` comes from
+ * the token's metadata (the SEP-41 `decimals()` of the token contract); see
+ * the README. More fractional digits than `decimals` throw rather than round,
+ * so "1.255" at precision two is an error, not 125 or 126.
  */
-export function toStroops(displayAmount: string): Stroops {
+export function toBaseUnits(displayAmount: string, decimals: number): Stroops {
+  assertTokenDecimals(decimals);
   if (typeof displayAmount !== 'string') {
     throw new InvalidAmountError('Token amounts must be strings to avoid float rounding');
   }
   const trimmed = displayAmount.trim();
-  if (!DISPLAY_AMOUNT_PATTERN.test(trimmed)) {
+  const match = DISPLAY_AMOUNT_PATTERN.exec(trimmed);
+  if (!match || (match[2] ?? '').length > decimals) {
     throw new InvalidAmountError(
-      `Invalid token amount "${displayAmount}": expected a non-negative decimal with at most ${TOKEN_DECIMALS} decimal places`,
+      `Invalid token amount "${displayAmount}": expected a non-negative decimal with at most ${decimals} decimal places`,
     );
   }
-  const [whole, fraction = ''] = trimmed.split('.');
-  const value = BigInt(whole) * STROOPS_PER_TOKEN + BigInt(fraction.padEnd(TOKEN_DECIMALS, '0'));
+  const [, whole, fraction = ''] = match;
+  const value = BigInt(whole) * 10n ** BigInt(decimals) + BigInt(fraction.padEnd(decimals, '0') || '0');
   if (value > I128_MAX) {
     throw new InvalidAmountError(`Token amount "${displayAmount}" is too large`);
   }
   return value.toString();
 }
 
-/** Converts stroops to a display string, keeping at least one decimal ("10.0"). */
-export function fromStroops(stroops: Stroops): string {
-  const value = toBigInt(stroops);
+/**
+ * Converts base units to a display string at the token's precision. A token
+ * with decimals keeps at least one decimal ("10.0"); a zero-decimal token
+ * shows whole numbers ("10").
+ */
+export function fromBaseUnits(units: Stroops, decimals: number): string {
+  assertTokenDecimals(decimals);
+  const value = toBigInt(units);
   const negative = value < 0n;
   const magnitude = negative ? -value : value;
-  const whole = magnitude / STROOPS_PER_TOKEN;
-  const fraction = (magnitude % STROOPS_PER_TOKEN)
-    .toString()
-    .padStart(TOKEN_DECIMALS, '0')
-    .replace(/0+$/, '');
-  return `${negative ? '-' : ''}${whole}.${fraction || '0'}`;
+  const sign = negative ? '-' : '';
+  if (decimals === 0) {
+    return `${sign}${magnitude}`;
+  }
+  const scale = 10n ** BigInt(decimals);
+  const whole = magnitude / scale;
+  const fraction = (magnitude % scale).toString().padStart(decimals, '0').replace(/0+$/, '');
+  return `${sign}${whole}.${fraction || '0'}`;
+}
+
+/**
+ * Converts a display amount ("10", "10.5", "0.0000001") into stroops at the
+ * default seven decimals. Same as `toBaseUnits(displayAmount, TOKEN_DECIMALS)`.
+ */
+export function toStroops(displayAmount: string): Stroops {
+  return toBaseUnits(displayAmount, TOKEN_DECIMALS);
+}
+
+/**
+ * Converts stroops to a display string at the default seven decimals, keeping
+ * at least one decimal ("10.0"). Same as `fromBaseUnits(stroops, TOKEN_DECIMALS)`.
+ */
+export function fromStroops(stroops: Stroops): string {
+  return fromBaseUnits(stroops, TOKEN_DECIMALS);
 }
 
 export function addStroops(a: Stroops, b: Stroops): Stroops {

@@ -1,0 +1,6 @@
+{
+  "sourceCommit": "cbaad2def31562608bcf356f844e543fd40b3552",
+  "rustc": "1.98.1",
+  "wasmSha256": "5f75aa84ab7eced67833470bfefdda3a589d7406425bc034c89419f3b6162c79",
+  "wasmPath": "pvp_escrow_previous.wasm"
+}

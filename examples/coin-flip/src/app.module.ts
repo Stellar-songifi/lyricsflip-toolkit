@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { IsString, Matches } from 'class-validator';
 import {
   PVP_ENTITIES,
+  Wager,
   PVP_MIGRATIONS,
   PvpSettlementModule,
   Sep10Service,
@@ -55,7 +56,7 @@ class CoinFlipController {
   @Post('login/verify')
   @HttpCode(200)
   async verify(@Body() dto: VerifyDto) {
-    const address = this.sep10.verify(dto.address, dto.signedTransactionXdr);
+    const address = await this.sep10.verify(dto.address, dto.signedTransactionXdr);
     await this.links.link(address, address);
     return { token: tokens.issue(address) };
   }
@@ -79,6 +80,7 @@ class CoinFlipController {
       migrationsRun: true,
       extra: config.databaseSchema ? { options: `-c search_path=${config.databaseSchema}` } : undefined,
     }),
+    TypeOrmModule.forFeature([Wager]),
     PvpSettlementModule.forRoot({
       mode: config.settlementMode,
       stellar: config.stellar,
@@ -89,5 +91,6 @@ class CoinFlipController {
   ],
   controllers: [CoinFlipController],
   providers: [CoinFlipService],
+  exports: [CoinFlipService],
 })
 export class AppModule {}

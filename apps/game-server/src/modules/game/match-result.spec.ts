@@ -23,4 +23,29 @@ describe('headToHeadResult', () => {
     expect(() => headToHeadResult(['a'], { a: 1 })).toThrow(/two players/);
     expect(() => headToHeadResult(['a', 'b', 'c'], {})).toThrow(/two players/);
   });
+
+  it('rejects duplicate participant ids', () => {
+    expect(() => headToHeadResult(['a', 'a'], { a: 1 })).toThrow(/distinct players/);
+    expect(() => headToHeadResult(['a', 'a'], {})).toThrow(/distinct players/);
+  });
+
+  it('rejects non-finite or invalid recorded scores', () => {
+    expect(() => headToHeadResult(['a', 'b'], { a: Number.NaN, b: 1 })).toThrow(/Invalid recorded score/);
+    expect(() => headToHeadResult(['a', 'b'], { a: 1, b: Number.POSITIVE_INFINITY })).toThrow(
+      /Invalid recorded score/,
+    );
+    expect(() => headToHeadResult(['a', 'b'], { a: -1, b: 0 })).toThrow(/Invalid recorded score/);
+    expect(() =>
+      headToHeadResult(['a', 'b'], { a: '3' as unknown as number, b: 1 }),
+    ).toThrow(/Invalid recorded score/);
+  });
+
+  it('ignores extra keys, including invalid ones, outside the match', () => {
+    expect(() =>
+      headToHeadResult(['a', 'b'], { a: 1, b: 2, mallory: Number.NaN, extra: -5 }),
+    ).not.toThrow();
+    expect(headToHeadResult(['a', 'b'], { a: 1, b: 2, mallory: Number.NaN })).toEqual({
+      winnerId: 'b',
+    });
+  });
 });

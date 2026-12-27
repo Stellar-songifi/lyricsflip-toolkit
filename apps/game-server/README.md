@@ -42,6 +42,11 @@ Thresholds live in [`src/modules/users/entities/user.entity.ts`](src/modules/use
 A guess is scored against both the lyric's title and its artist, whichever classifies better, using a
 normalised Levenshtein distance. See [`src/modules/game/scoring.ts`](src/modules/game/scoring.ts).
 
+Partial credit needs a target of at least `MIN_PARTIAL_MATCH_LENGTH` (5) code points after
+normalisation, and an edit distance within 20% of that length (rounded up). Shorter targets — one-
+or two-letter titles in any script — can only be answered exactly; a near miss on them scores zero.
+Exact matches are unaffected by the threshold.
+
 ## API
 
 Routes are unprefixed. Everything except sign-in, `/health`, `/users/leaderboard` and `/users/:id`
@@ -54,7 +59,7 @@ body.
 | POST | `/auth/stellar/challenge` | SEP-10 challenge for `{ walletAddress }` |
 | POST | `/auth/stellar/verify` | Verify the signed challenge; returns `{ accessToken, user }` and links the wallet |
 | GET | `/users/me` · PATCH `/users/me` | Your profile with next-level XP · change username |
-| GET | `/users/leaderboard` · `/users/:id` | Top players by XP · a profile |
+| GET | `/users/leaderboard` · `/users/leaderboard/me` · `/users/:id` | Top players by XP · the signed-in player's own rank · a profile |
 | POST | `/game/sessions` | Start a `solo` or `room` session (head-to-head starts from `/challenges`) |
 | POST | `/game/sessions/:id/join` | Join a room |
 | GET | `/game/sessions/:id` · `/game/sessions/:id/lyric` | Session state · current card (answer hidden) |

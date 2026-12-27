@@ -4,7 +4,7 @@ import { loadOrCreateWallet, signEnvelope, type SecretStore } from '../src/lib/w
 
 function memoryStore(): SecretStore & { data: Map<string, string> } {
   const data = new Map<string, string>();
-  return { data, get: async (k) => data.get(k) ?? null, set: async (k, v) => void data.set(k, v) };
+  return { data, delete: async (k) => void data.delete(k), get: async (k) => data.get(k) ?? null, set: async (k, v) => void data.set(k, v) };
 }
 
 describe('device wallet', () => {

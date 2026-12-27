@@ -1,0 +1,64 @@
+name: publish
+
+# Publishes the toolkit packages to npm. Version them first (see .changeset/README.md),
+# then push a version tag. The mobile app's builds live in release.yml.
+on:
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Lets npm sign a provenance statement for each package.
+      id-token: write
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: lyricsflip_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PVP_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/lyricsflip_test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "npm"
+          registry-url: "https://registry.npmjs.org"
+
+      - run: npm ci
+
+      - name: Require versioned packages and changelogs
+        run: |
+          if find .changeset -name '*.md' ! -name README.md | grep -q .; then
+            echo "::error::Unreleased changesets remain. Run 'npm run version-packages', merge, then tag."
+            exit 1
+          fi
+
+      - name: Build
+        run: npm run build -w @lyricsflip-toolkit/sdk -w @lyricsflip-toolkit/server -w @lyricsflip-toolkit/example-coin-flip
+
+      - name: Test
+        run: npm test -w @lyricsflip-toolkit/sdk -w @lyricsflip-toolkit/server -w @lyricsflip-toolkit/example-coin-flip
+
+      - name: Publish
+        run: npx changeset publish --no-git-tag
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_PROVENANCE: "true"

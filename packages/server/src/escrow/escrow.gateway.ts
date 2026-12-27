@@ -28,11 +28,15 @@ export type PotStatus = 'open' | 'staked' | 'resolved' | 'refunded';
 export interface PotState {
   playerA: string;
   playerB: string;
+  /** The stake token contract; absent on gateways that move no tokens (mock). */
+  token?: string;
   stakeAmount: Stroops;
   playerAStaked: boolean;
   playerBStaked: boolean;
   status: PotStatus;
   deadlineLedger: number;
+  /** Who a resolved pot paid, on gateways that can tell (mock; the contract's `get_pot` can't). */
+  winner?: string;
 }
 
 export interface OpenPotParams {
@@ -51,6 +55,15 @@ export interface OpenPotOutcome extends SubmitOutcome {
 export interface UnsignedStake {
   /** Base64 transaction envelope XDR. */
   transactionXdr: string;
+  networkPassphrase: string;
+}
+
+/** A stake authorisation entry for a smart wallet (or other relayed player) to sign. */
+export interface UnsignedStakeAuth {
+  /** Base64 `SorobanAuthorizationEntry` for the player to sign. */
+  authEntryXdr: string;
+  /** Last ledger at which the signature will be accepted. */
+  expirationLedger: number;
   networkPassphrase: string;
 }
 
@@ -83,10 +96,57 @@ export interface EscrowGateway {
     signedTransactionXdr: string | null,
   ): Promise<SubmitOutcome>;
 
+  /**
+   * Relayed stakes (#62): builds the player's authorisation entry for
+   * `stake(potId, player)`, for a smart wallet that signs auth entries rather
+   * than transactions. Absent on gateways that don't support relaying.
+   */
+  buildStakeAuth?(potId: string, player: string): Promise<UnsignedStakeAuth>;
+
+  /**
+   * Relayed stakes (#62): checks that `signedAuthEntryXdr` authorises exactly
+   * `stake(potId, player)`, attaches it, and submits from a server account.
+   */
+  submitStakeAuth?(potId: string, player: string, signedAuthEntryXdr: string): Promise<SubmitOutcome>;
+
+  /**
+   * Builds `claim_refund(potId, player)` for the player to sign: their way to
+   * take their own stake back once the pot's deadline has passed. Returns
+   * `null` when no signature is needed (mock mode).
+   */
+  buildClaimRefund(potId: string, player: string): Promise<UnsignedStake | null>;
+
+  /**
+   * Submits `player`'s `claim_refund`. `signedTransactionXdr` is `null` when
+   * {@link buildClaimRefund} returned `null`.
+   */
+  submitClaimRefund(
+    potId: string,
+    player: string,
+    signedTransactionXdr: string | null,
+  ): Promise<SubmitOutcome>;
+
+  /** The latest ledger sequence, which pot deadlines are measured against. */
+  currentLedger(): Promise<number>;
+
   resolve(potId: string, winner: string): Promise<SubmitOutcome>;
 
   refund(potId: string): Promise<SubmitOutcome>;
 
+  /**
+   * What became of a submitted transaction. Absent on gateways whose
+   * submissions land immediately (mock).
+   */
+  lookup?(txHash: string): Promise<SubmitOutcome>;
+
   /** Reads the pot straight from the source of truth; `null` if absent. */
   getPot(potId: string): Promise<PotState | null>;
+
+  /**
+   * The resolver public key the gateway signs with right now, when it has one.
+   * Present on `stellar` gateways only; used by the internal
+   * `GET /wager/resolver-address` route so an operator can confirm the live
+   * server matches the on-chain resolver.
+   */
+  currentResolverAddress?(): Promise<string>;
 }
