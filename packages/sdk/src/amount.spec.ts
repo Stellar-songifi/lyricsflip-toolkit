@@ -1,4 +1,4 @@
-import {
+﻿import {
   I128_MAX,
   InvalidAmountError,
   MAX_TOKEN_DECIMALS,
@@ -115,5 +115,40 @@ describe('amount', () => {
       }
       expect(assertTokenDecimals(MAX_TOKEN_DECIMALS)).toBe(MAX_TOKEN_DECIMALS);
     });
+  });
+});
+
+import { parseStakeAmount, MAX_STAKE_AMOUNT } from './amount';
+
+describe('parseStakeAmount (open_pot bound, shared with Rust)', () => {
+  it('accepts one stroop', () => {
+    expect(parseStakeAmount('1')).toBe(1n);
+    expect(parseStakeAmount(1n)).toBe(1n);
+  });
+
+  it('accepts the maximum allowed stake', () => {
+    expect(MAX_STAKE_AMOUNT).toBe((1n << 126n) - 1n);
+    expect(parseStakeAmount(MAX_STAKE_AMOUNT)).toBe(MAX_STAKE_AMOUNT);
+    expect(parseStakeAmount(MAX_STAKE_AMOUNT.toString())).toBe(MAX_STAKE_AMOUNT);
+  });
+
+  it('rejects zero', () => {
+    expect(() => parseStakeAmount('0')).toThrow(InvalidAmountError);
+    expect(() => parseStakeAmount(0n)).toThrow(InvalidAmountError);
+  });
+
+  it('rejects negatives', () => {
+    expect(() => parseStakeAmount('-1')).toThrow(InvalidAmountError);
+    expect(() => parseStakeAmount(-1n)).toThrow(InvalidAmountError);
+  });
+
+  it('rejects one above the maximum', () => {
+    expect(() => parseStakeAmount(MAX_STAKE_AMOUNT + 1n)).toThrow(InvalidAmountError);
+    expect(() => parseStakeAmount((MAX_STAKE_AMOUNT + 1n).toString())).toThrow(InvalidAmountError);
+  });
+
+  it('rejects malformed input', () => {
+    expect(() => parseStakeAmount('abc')).toThrow(InvalidAmountError);
+    expect(() => parseStakeAmount('1.5')).toThrow(InvalidAmountError);
   });
 });
