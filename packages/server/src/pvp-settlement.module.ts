@@ -1,4 +1,4 @@
-import { DynamicModule, Module, ModuleMetadata, Provider, Type } from '@nestjs/common';
+﻿import { DynamicModule, Module, ModuleMetadata, Provider, Type } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ESCROW_GATEWAY, EscrowGateway } from './escrow/escrow.gateway';
 import { MockEscrowGateway } from './escrow/mock-escrow.gateway';
@@ -14,6 +14,7 @@ import { PVP_SETTLEMENT_OPTIONS, PvpSettlementOptions, validateOptions } from '.
 import { WagerReconcilerService } from './reconcile/wager-reconciler.service';
 import { WagerAudit } from './wager/wager-audit.entity';
 import { Wager } from './wager/wager.entity';
+import { WagerEvent } from './wager/wager-event.entity';
 import { WagerService } from './wager/wager.service';
 import { Sep10Service } from './wallet/sep10.service';
 import { Sep45Service } from './wallet/sep45.service';
@@ -100,3 +101,4 @@ export class PvpSettlementModule {
     };
   }
 }
+

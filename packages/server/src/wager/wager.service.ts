@@ -26,6 +26,7 @@ import { PvpEvent } from './wager.events';
 import { OperatorActionName, OperatorActionOutcome, WagerAudit } from './wager-audit.entity';
 import { WagerCursor, decodeCursor, encodeCursor } from './wager-cursor';
 import { SettlementKind, Wager, WagerStatus } from './wager.entity';
+import { WagerEvent } from './wager-event.entity';
 
 /**
  * Stable, user-facing error codes. Each code has a fixed message that is
@@ -159,6 +160,7 @@ export class WagerService {
   constructor(
     @InjectRepository(Wager) wagers: Repository<Wager>,
     @InjectRepository(WagerAudit) audit: Repository<WagerAudit>,
+    @InjectRepository(WagerEvent) wagerEvents: Repository<WagerEvent>,
     @Inject(ESCROW_GATEWAY) private readonly escrow: EscrowGateway,
     private readonly walletLinks: WalletLinkService,
     @Inject(PVP_SETTLEMENT_OPTIONS) private readonly options: PvpSettlementOptions,
@@ -168,10 +170,12 @@ export class WagerService {
     // Every decision here reads the row it just wrote: never read a replica.
     this.wagers = primaryRepository(wagers);
     this.audit = primaryRepository(audit);
+    this.wagerEvents = primaryRepository(wagerEvents);
   }
 
   private readonly wagers: Repository<Wager>;
   private readonly audit: Repository<WagerAudit>;
+  private readonly wagerEvents: Repository<WagerEvent>;
 
   // --- proposing and accepting --------------------------------------------
 
@@ -1257,8 +1261,21 @@ export class WagerService {
     return wager.acceptedAt.getTime() + windowMs < this.clock();
   }
 
-  /** Tells the host app. A throwing handler never undoes the status change. */
+  /**
+   * Persists the transition to `pvp_wager_events` and notifies the host app.
+   * A throwing host handler never undoes the status change; the persisted row
+   * is the durable copy consumers can replay from.
+   */
   private async emit(event: PvpEvent): Promise<void> {
+    try {
+      await this.wagerEvents.insert({
+        wagerId: event.wager.id,
+        type: event.type,
+        payload: { wager: event.wager },
+      });
+    } catch (err) {
+      this.logger.error(`Failed to persist event ${event.type}`, err as Error);
+    }
     try {
       await this.options.onEvent?.(event);
     } catch (err) {
