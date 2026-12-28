@@ -164,10 +164,10 @@ export interface OnChainConfig {
  * token. Returned by {@link PvpEscrowClient.getReadiness}.
  *
  * Narrow on `status`:
- * - `'ready'`       â€” live and the token is accepted.
- * - `'maintenance'` â€” paused; operations are suspended contract-wide.
- * - `'unsupported'` â€” running but the token is not on the allowlist.
- * - `'unknown'`     â€” a read call failed; `error` carries the thrown value.
+ * - `'ready'`       — live and the token is accepted.
+ * - `'maintenance'` — paused; operations are suspended contract-wide.
+ * - `'unsupported'` — running but the token is not on the allowlist.
+ * - `'unknown'`     — a read call failed; `error` carries the thrown value.
  */
 export type EscrowReadiness =
   | { status: 'ready'; config: OnChainConfig }
@@ -177,7 +177,7 @@ export type EscrowReadiness =
 
 /**
  * The contract's `Resolved` event. `payout` went to the winner and `fee` to
- * `feeRecipient`; `payout + fee` is exactly the pot (`2 Ã— stakeAmount`).
+ * `feeRecipient`; `payout + fee` is exactly the pot (`2 × stakeAmount`).
  */
 export interface ResolvedEvent {
   sessionId: string;
@@ -565,10 +565,10 @@ export class PvpEscrowClient {
    * readiness snapshot. A client preparing a new match uses this to tell
    * maintenance from a misconfigured token before showing the UI.
    *
-   * - `'ready'`       â€” contract is live and `token` is on the allowlist.
-   * - `'maintenance'` â€” `is_paused` returned `true`; operations are suspended.
-   * - `'unsupported'` â€” running but `token` is absent from `get_config().tokens`.
-   * - `'unknown'`     â€” either read failed; check `error` for diagnostics.
+   * - `'ready'`       — contract is live and `token` is on the allowlist.
+   * - `'maintenance'` — `is_paused` returned `true`; operations are suspended.
+   * - `'unsupported'` — running but `token` is absent from `get_config().tokens`.
+   * - `'unknown'`     — either read failed; check `error` for diagnostics.
    *
    * Never submits a transaction.
    */

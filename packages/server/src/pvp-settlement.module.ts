@@ -23,7 +23,7 @@ import { Sep10Redeemed } from './wallet/sep10-redeemed.entity';
 import { WalletLink } from './wallet/wallet-link.entity';
 import { WalletLinkService } from './wallet/wallet-link.service';
 /** Entities to add to the host app's TypeORM `entities`. */
-export const PVP_ENTITIES = [Wager, WagerAudit, WalletLink, MockPot, Sep10Redeemed];
+export const PVP_ENTITIES = [Wager, WagerAudit, WagerEvent, WalletLink, MockPot, Sep10Redeemed];
 
 export interface PvpSettlementAsyncOptions extends Pick<ModuleMetadata, 'imports'> {
   inject?: any[];

@@ -63,9 +63,11 @@ describe('WagerService with a lagging read replica (issue #35)', () => {
       acceptedAt: null as never,
     });
     const events: string[] = [];
+    const insert = jest.fn().mockResolvedValue({});
     const service = new WagerService(
       repo as never,
       repo as never,
+      { ...repo, insert } as never,
       {} as never,
       {} as never,
       { onEvent: (e: { type: string }) => void events.push(e.type) } as never,
@@ -73,6 +75,7 @@ describe('WagerService with a lagging read replica (issue #35)', () => {
 
     const cancelled = await service.cancel('w1', 'a');
     expect(cancelled.status).toBe(WagerStatus.CANCELLED);
+    expect(insert).toHaveBeenCalledWith(expect.objectContaining({ wagerId: 'w1', type: 'wager.cancelled' }));
     expect(primary.get('w1')?.status).toBe(WagerStatus.CANCELLED);
 
     // The replica still says pending; a second cancel must see the real state.

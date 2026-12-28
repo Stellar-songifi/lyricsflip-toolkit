@@ -1412,6 +1412,58 @@ Fee ceiling per operation, in stroops. Default 10,000,000 (1 XLM).
 
 > **networkPassphrase**: `string`
 
+##### onEndpointCooldown?
+
+> `optional` **onEndpointCooldown?**: (`event`) => `void`
+
+###### Parameters
+
+###### event
+
+`HealthEvent`
+
+###### Returns
+
+`void`
+
+##### onEndpointRecovery?
+
+> `optional` **onEndpointRecovery?**: (`event`) => `void`
+
+###### Parameters
+
+###### event
+
+`HealthEvent`
+
+###### Returns
+
+`void`
+
+##### onEndpointSwitch?
+
+> `optional` **onEndpointSwitch?**: (`event`) => `void`
+
+###### Parameters
+
+###### event
+
+###### elapsedMs
+
+`number`
+
+###### from
+
+`number`
+
+###### to
+
+`number`
+
+###### Returns
+
+`void`
+
 ##### onFeeFallback?
 
 > `optional` **onFeeFallback?**: (`fallback`) => `void`
@@ -1510,6 +1562,12 @@ The simulated transaction the entry came from, for display/inspection.
 
 #### Properties
 
+##### cancelled?
+
+> `optional` **cancelled?**: `boolean`
+
+Confirmation was stopped locally. The transaction may still land.
+
 ##### error?
 
 > `optional` **error?**: `string`
@@ -1563,6 +1621,12 @@ Costs no extra RPC request.
 > `optional` **pollAttempts?**: `number`
 
 Overrides the `pollAttempts` option for this call.
+
+##### signal?
+
+> `optional` **signal?**: `AbortSignal`
+
+Stop confirmation polling without cancelling the transaction.
 
 ## Type Aliases
 
@@ -1675,6 +1739,16 @@ A submission's polling budget: either a bare attempt count or full options.
 > `const` **MAX\_FEE\_BPS**: `1000` = `1_000`
 
 Highest platform fee the contract accepts, in basis points (10%).
+
+***
+
+### MAX\_STAKE\_AMOUNT
+
+> `const` **MAX\_STAKE\_AMOUNT**: `bigint`
+
+Maximum stake the escrow contract accepts in a single pot.
+Mirrors `MAX_STAKE_AMOUNT` in `contracts/pvp-escrow/src/lib.rs`:
+  i128::MAX / 2
 
 ***
 
@@ -2157,6 +2231,30 @@ A JSON-RPC error or a failed simulation is an answer, and returns false.
 #### Returns
 
 `string`
+
+***
+
+### parseStakeAmount()
+
+> **parseStakeAmount**(`amount`, `field?`): `bigint`
+
+Parses and validates a stake amount for pot creation, matching the
+contract's `open_pot` bound: 0 < amount <= MAX_STAKE_AMOUNT.
+Returns a bigint for `nativeToScVal`. Does not affect generic conversions.
+
+#### Parameters
+
+##### amount
+
+`string` \| `bigint`
+
+##### field?
+
+`string` = `'stakeAmount'`
+
+#### Returns
+
+`bigint`
 
 ***
 

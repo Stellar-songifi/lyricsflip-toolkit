@@ -1,4 +1,3 @@
-﻿
 import { listWagerEvents } from './wager.events';
 import type { WagerEvent } from './wager-event.entity';
 
@@ -10,6 +9,7 @@ function makeRepo(rows: WagerEvent[]) {
   return {
     createQueryBuilder() {
       let data = [...rows];
+      let limit: number | undefined;
       const qb = {
         where(_sql: string, params: { wagerId: string }) {
           data = data.filter((r) => r.wagerId === params.wagerId);
@@ -37,11 +37,11 @@ function makeRepo(rows: WagerEvent[]) {
           return qb;
         },
         take(n: number) {
-          data = data.slice(0, n);
+          limit = n;
           return qb;
         },
         async getMany() {
-          return data;
+          return data.slice(0, limit);
         },
       };
       return qb;
